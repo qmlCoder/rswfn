@@ -1,0 +1,46 @@
+[package]
+name = "rswfn-api"
+description = "A wavefunction analysis library for quantum chemistry"
+readme = "README.md"
+documentation = "https://docs.rs/rswfn-api"
+keywords = ["quantum-chemistry", "wavefunction", "chemistry", "dft", "molecular"]
+categories = ["science", "mathematics"]
+# Only source and metadata belong on crates.io. Large sample data, native
+# libraries and development scratch files stay out of the published package.
+exclude = [
+    "/moles",
+    "/protos",
+    "/docs",
+    "/config.json",
+    "/TODO.md",
+    "/test.py",
+    "/flamegraph.svg",
+    "/*.pdf",
+    "/.env",
+    "/.env.*",
+    "/dist",
+]
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[lib]
+name = "rswfn_api"
+path = "src/lib.rs"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+ndarray.workspace = true
+faer.workspace = true
+regex.workspace = true
+rayon.workspace = true
+rand.workspace = true
+log.workspace = true
+simplelog.workspace = true
+chrono.workspace = true
+cached.workspace = true
+rsint.workspace = true
+rsxcs.workspace = true

@@ -1,4 +1,7 @@
-- 生成文档时优先生成typst文档，并且同时要导出pdf，都在`docs`文件夹中
-- 当添加新方法时，应该在`cli`中也加入对应的功能
-- 每次修改程序后，把修改记录在`notes.md`中
-- 发布时：先改 `Cargo.toml` 的版本号，再运行 `sh scripts/release.sh`（本地交叉编译，自动建 tag 并上传 `github release` 与 `阿里云oss`(oss://wmview/rswfn/)），最后 `cargo publish` 上传 `crates.io`
+- 本仓库是一个 Cargo workspace：`rswfn-api`（波函数分析库）与 `rswfn-cli`（命令行前端，二进制名 `rswfn`）。
+- 生成文档时优先生成 typst 文档，并同时导出 pdf，放在各 crate 的 `docs/` 文件夹中（库文档在 `rswfn-api/docs/`，CLI 文档在 `rswfn-cli/docs/`）。
+- 当在 `rswfn-api` 中新增方法时，应同步在 `rswfn-cli` 中加入对应的命令行子命令。
+- 每次修改程序后，把修改记录在仓库根目录的 `notes.md` 中。
+- 版本号统一在根 `Cargo.toml` 的 `[workspace.package] version` 中维护（库与 CLI 共用）。
+- 发布库：先改根 `Cargo.toml` 的版本号，再在仓库根执行 `cargo publish -p rswfn-api`（或在 `rswfn-api/` 下执行 `cargo publish`）上传 `crates.io`。二进制、安装脚本与 GitHub/OSS Release 的发布在 `rswfn-cli` 项目里进行，见其 `AGENTS.md`。
+- `rsbse` 的源代码在 `E:\code\rsbse`，如果有本程序需要的话可以修改其代码并更新到 `crates.io` 上，然后本程序更新其版本依赖即可。

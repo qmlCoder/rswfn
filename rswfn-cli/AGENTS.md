@@ -1,0 +1,7 @@
+- 本项目是 rswfn workspace 的命令行前端（二进制名 `rswfn`），通过 `rswfn-api = { path = "../rswfn-api" }` 依赖同工作空间的库 crate `rswfn-api`。
+- 库 `rswfn-api` 新增方法时，应在本项目中补上对应的命令行子命令。
+- 每次修改程序后，把修改记录在仓库根目录的 `notes.md` 中。
+- 版本号由根 `Cargo.toml` 的 `[workspace.package] version` 统一维护（与库版本自动一致），无需改本目录的 `Cargo.toml`。
+- 发布：确认根 `Cargo.toml` 的版本号后，运行 `sh scripts/release.sh`（本地交叉编译，自动建 tag 并上传 `github release` 与 `阿里云 oss`(oss://wmview/rswfn/)，同时同步 `install.sh` / `install.ps1` 到 OSS）。脚本会到 workspace 根目录的 `target/` 取构建产物。
+- 发布相关文件：`install.sh`、`install.ps1`、`scripts/release.sh`、`scripts/build-wsl.sh`、`scripts/upload_oss.py`、`docs/install.md`；凭据模板见 `.env.example`（真实值放 `.env`，二者都不要提交 `.env`）。
+- 注意：`install.sh` / `install.ps1` / `scripts/upload_oss.py` / `README.md` 里目前仍写着 `qmlCoder/rswfn` 仓库与 `oss://wmview/rswfn` 前缀；若 CLI 使用独立仓库或不同 OSS 前缀，需要一并改掉。

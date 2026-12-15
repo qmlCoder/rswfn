@@ -1,0 +1,22 @@
+[package]
+name = "rswfn-cli"
+description = "Command-line front end for the rswfn wavefunction analysis library"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[[bin]]
+name = "rswfn"
+path = "src/main.rs"
+
+[dependencies]
+rswfn-api.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+log.workspace = true
+ndarray.workspace = true
+rayon.workspace = true

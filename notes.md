@@ -1,5 +1,670 @@
 # 变更记录
 
+## 2026-12-15 π-KS 支持按原子指定 π 相互作用并接入 CLI
+
+- `rswfn-api/src/qmcal/pi-ks.rs`：
+  - `PiConstraint` 新增 `Selective(Vec<bool>)`，可逐原子指定“是否允许该原子的 π 电子与其他原子相互作用”
+    （`true` 为离域型、`false` 为定域型）；`from_interact` 会在全 `true`/全 `false` 时自动归约为 `Free`/`Atomic`。
+  - 新增 `PiKs::run_interact(&[bool])`：复用同一份冻结 σ 背景设置，计算指定相互作用状态与全定域参考态的能量及离域能；
+    `PiKs::run()` 改为等价的“全离域 vs 全定域”调用。
+  - 屏蔽逻辑改为通用逐原子开关（不同原子块仅在两原子都允许相互作用时保留），对角化按“离域子空间 + 各定域原子块”分组填充占据。
+  - 修正泛函改为不再要求 `Copy`，并实现 `Display` 让日志中的选择性约束显示为 `Selective(on/total)`。
+- `rswfn-cli`：新增 `rswfn qmcal pi-ks <FILE>` 子命令，支持 `-f/--func`（缺省从文件头读取）、
+  `--atoms`（允许相互作用的原子列表）与 `--localized-atoms`（定域原子列表）以及格点/SCF 选项，
+  输出离域态、全定域态、离域能与能量分量分解；`README.md` 补充用法示例。
+- 测试：`rswfn-api/tests/pi_ks.rs` 新增 `test_pi_ks_selective_c2h4`（全 true/全 false 等价性、单原子退化、长度校验）；
+  `cargo test -p rswfn-api --test pi_ks`（3/3）通过；CLI `qmcal pi-ks` 默认与原子选择用法实测正常。
+
+## 2026-12-14 CLI 适配新 rswfn-api API 并移除 TUI
+
+- 移除 TUI：删除 `rswfn-cli/src/cli/tui.rs`、`src/cli/mod.rs` 的 `tui` 模块与 `src/main.rs` 中的 TUI 分支（无参数或传入路径不再进入全屏界面，统一走 CLI）；保留终端分子预览命令 `rswfn view` 及其 `src/cli/viewer.rs`。
+- 依赖清理：`rswfn-cli/Cargo.toml` 移除 `ratatui` 与 `chrono`；根 `Cargo.toml` 移除未再使用的 workspace 依赖 `ratatui`，并更新 `chrono` 注释。
+- `viewer.rs` 去除 ratatui 依赖：删除 TUI 专用的 `Rgb::color_in`/`Rgb::color` 与 `Frame::lines`/`Frame::lines_in`，终端大小改为本地 `terminal_size()`（Windows `GetConsoleScreenBufferInfo` / Unix `ioctl(TIOCGWINSZ)`，取不到时回退 80×32）；相关单元测试改用 `Frame::plain()`，`rswfn view` 的渲染与输出保持不变。
+- 适配 `rswfn-api` 新 API：
+  - `props::bondprop::energy` 只保留 `bond_energy` 与 `bond_energy_decom`：`bondprop energy` 去掉 `--pair-nuc` / `--pi` / `--pi-mo` / `--pi-norm`，输出标量键能，并新增 `--decom` 输出 σ/π/δ/φ 键能分量。
+  - `qmcal::ks` 统一为 `DFT`（`new_rks` / `new_uks`，结果为平铺的 `DftRes`，无 `ato_cut` 字段）：`qmcal dft` 合并 RKS/UKS 流程，改用 `res.total_eng()` / `res.basis` / `res.coefs`，移除 `--ao-cut` 选项与 `GridOptions.ato_cut`。
+- 文档同步：`rswfn-cli/README.md`、`rswfn-cli/AGENTS.md`、`rswfn-cli/docs/终端分子预览.typ`（删除 TUI 截图与按键表）、根 `README.md` 与根 `AGENTS.md`；删除 `rswfn-cli/docs/preview/tui.png`。
+- 验证：`cargo check -p rswfn-cli` 通过；`cargo test -p rswfn-cli`（18/18）通过；`rswfn --help`、`rswfn list`、`rswfn bondprop energy --help`、`rswfn qmcal dft --help`、`rswfn view`（默认终端尺寸与 `--json`）实测正常。
+- 复测（库侧修复 `lsph`/点数语义后）：`cargo check/test -p rswfn-cli` 通过；`bondprop energy 1 2 C6H6.fch`、`bondprop energy 1 2 C6H6.fch --decom`、`moleprop pi-energy C6H6.out`、`qmcal dft -i C2H4.out --radial 20 --angular 50 --maxiter 15` 均正常运行。
+## 2026-12-14 重组为 Cargo workspace（rswfn-api + rswfn-cli）
+
+- 仓库根改为 Cargo workspace（虚拟清单，`resolver = "3"`），成员：
+  - `rswfn-api/`：原库代码（`src/`、`tests/`、`moles/`、`protos/`、`docs/`、`config.json`、`test.py`、`TODO.md`、`README.md`、Cargo 清单）。包名改为 `rswfn-api`，`[lib] name = "rswfn_api"`，保留 `crate-type = ["cdylib", "rlib"]`。
+  - `rswfn-cli/`：原 `E:\code\rswfn-cli` 整体迁入（源码、安装脚本、发布脚本、docs、`.env*`），二进制名保持 `rswfn`。
+- 根 `Cargo.toml` 集中维护 `[workspace.package]`（版本、edition、license 等）与 `[workspace.dependencies]`；两个 crate 的依赖改用 `workspace = true`。版本号只需改根清单。
+- 依赖与导入重命名：CLI 依赖由 `rswfn = { path = "../rswfn" }` 改为 `rswfn-api = { path = "../rswfn-api" }`；`use rswfn::` / `rswfn::` 全部改为 `rswfn_api::`（CLI 源码、库测试、doc 注释与 README）。`main.rs` 的 intra-doc 链接 ``[`rswfn`]`` 同步为 ``[`rswfn_api`]``。
+- 项目文件归位：
+  - 保留在仓库根：`.gitignore`、`.cargo/config.md`、`.idea/`、`.vscode/`、`AGENTS.md`、`Cargo.lock`、`LICENSE-*`、`notes.md`、`rustfmt.toml`、新的 workspace `README.md`。
+  - 移到 `rswfn-api/`：库源码/测试、示例分子 `moles/`、研究原型 `protos/`、库文档 `docs/`。
+  - 移到 `rswfn-cli/`：CLI 源码、`docs/`、`scripts/`、`install.*`、`prompts/cli.md`；不再单独保留 `rustfmt.toml`（统一用根的）。
+- 脚本适配新布局：`scripts/release.sh` 与 `scripts/build-wsl.sh` 从 workspace 根读取版本号，并从 workspace 根的 `target/` 取构建产物；`scripts/upload_oss.py` 因脚本仍在 `rswfn-cli/scripts/` 下而无需改动。
+- `.gitignore`：`src/rsbse/data/*.txt` 例外改为 `rswfn-api/src/rsbse/data/*.txt`，并补充 `__pycache__/`、`*.pyc`、`.env`、`.env.local`。
+- 说明：库 crate 改名 `rswfn` → `rswfn-api` 会改变 crates.io 包名与 `cargo add`/`use` 路径；如需保留旧名可再调整。
+- 已确认：原外部目录 `E:\code\rswfn-cli` 的内容已全部迁入 `rswfn-cli/`（空的旧目录因被某进程占用暂未能删除）。
+
+## 2026-12-14 把 CLI 安装/发布资产迁移到 rswfn-cli
+
+- 迁移到 `E:\code\rswfn-cli`（二进制/安装/发布相关）：
+  - `install.sh`、`install.ps1`、`scripts/release.sh`、`scripts/build-wsl.sh`、`scripts/upload_oss.py`、`docs/install.md`。
+  - CLI 功能文档 `docs/终端分子预览.typ` / `.pdf` 与图片目录 `docs/preview/`。
+  - 旧发布产物 `dist/`。
+  - 许可证 `LICENSE-MIT` / `LICENSE-APACHE`（`release.sh` 打包需要）。
+  - 凭据模板 `.env.example` 与本地 `.env`（`upload_oss.py` 会读 `repo_root/.env`）。
+  - 新写 `rswfn-cli/README.md`（CLI 版，不再建议 `cargo install rswfn`）、`AGENTS.md`（发布说明）与 `.gitignore`（`/target`、`/dist`、`/basis`、`.env` 等）。
+- 本仓库（库）同步调整：
+  - 删除上述安装/发布资产；`README.md` 改为纯库版（安装用 `cargo add rswfn`，去掉 CLI 安装与命令用法）。
+  - `AGENTS.md` 的发布说明改为“库发布 = 改版本号 + `cargo publish`”，二进制/Release 指向 `rswfn-cli`。
+  - `.gitignore` 去掉已迁走的 `__pycache__/`、`*.pyc`、`.env` 等条目。
+- 校验：`cargo check --all-targets`（库）与 `cargo check --manifest-path E:/code/rswfn-cli/Cargo.toml`（CLI）通过；`sh -n` 检查 `install.sh`/`release.sh`/`build-wsl.sh`、PowerShell 解析 `install.ps1` 均通过。
+- 待办：安装脚本与 `upload_oss.py` 中的 `qmlCoder/rswfn` 仓库、`oss://wmview/rswfn` 前缀，以及 CLI `Cargo.toml` 的 `rswfn = { path = "../rswfn" }`，若改用独立仓库/发布到 crates.io 需相应调整（已记在 `rswfn-cli/AGENTS.md`）。
+
+## 2026-12-14 拆分 CLI 后修复库代码：恢复能量分解/LKS 并清理依赖
+
+- CLI 已独立到 `E:\code\rswfn-cli`，本仓库回归纯库：
+  - 删除 `src/main.rs`（二进制入口）与 `src/dev.rs`（开发调试脚本，已随 CLI 迁出）。
+  - `Cargo.toml` 移除 CLI-only 依赖 `clap` / `ratatui` / `serde` / `serde_json` /
+    `memmap2` / `mem_dbg` / `special`；`description` 去掉 “command-line tool”，
+    `categories` 去掉 `command-line-utilities`；清理 release profile 里关于 TUI/bin 的注释。
+  - 保留 `loger` 与 `simplelog`（`rswfn-cli` 仍调用 `rswfn::loger::init_stderr_log` /
+    `init_log`）。
+- 恢复拆分时被误删/清空的库模块（外部 CLI 依赖它们）：
+  - `props/bondprop/energy.rs`、`energy_v1.rs`、`energy_v2.rs`（键能量 v1/v2 与 π 分解，
+    含 `PiMethod`、`bond_parts_pi`）与 `props/moleprop/energy.rs`（π/σ 分解、`prepare`），
+    并在 `bondprop/mod.rs`、`moleprop/mod.rs` 重新注册模块。
+  - `qmcal/lks.rs`（局部坐标系 π-only Kohn-Sham）。
+- 按当前（12-08 重构后的）API 适配恢复的代码：
+  - 移除 `Basis::int_form()`/`unify_form()`，积分统一用 `"raw"`；`Engine::new(mole, screen, max_mem)`。
+  - `RKS::new(mole, func, nrad, nsph, prune, guess)`；`xc_engs` 改用 `RKS::calc_rho` +
+    `ks::rks_xc_eng` 计算格点 XC 能。
+  - `LKS::with_grid(..., npi_elec, guess)` 增加 `Guess`，初猜走 `Guess::dmat`；`to_mole`
+    自行构造 car 统一形式的基组（替代已移除的 `unify_form`）；新增本地 `grid_xcmat_ato`。
+- 顺带修复恢复过程中暴露的两个 `ks.rs` 缺陷：
+  - `rks_xcmat_eao`：`nato` 应为 `chi0.len() / ngrid`（原为 `chi0.len()`，会申请 TB 级内存）。
+  - `GridBlock::calc_eaos`：显著 AO 判据应为 `min_d < ato_rad + cut`（原为
+    `min_d < min(ato_rad, cut)`，几乎滤掉全部 AO，导致 XC 矩阵为 0、RKS/UKS 不收敛）。
+- 验证：`cargo check --all-targets` 无错误；`cargo test` 全过（atomprop/bondprop/
+  energy 10/gridprop 3/mocv 2/qmcalc 9/reader 2/doctest）。`test_rks_c2h4` 总能量
+  -78.58758 Ha（Gaussian -78.5875）。
+
+## 2026-12-08 `ks.rs` 去掉 `Deref`/`DerefMut`，改为显式 `.ks.` 访问
+
+- `src/qmcal/ks.rs`：删除 `RksRes`/`UksRes`/`RKS`/`UKS` 的 `Deref`/`DerefMut`
+  实现以及 `use std::ops::{Deref, DerefMut}`；`RKS`/`UKS` 的 `ks` 字段改为 `pub`。
+- 保留 `KS`/`KsRes` 共享结构（避免重复约 120 行的 `KS::new` 建格点逻辑），但不再隐式
+  转发：`RKS`/`UKS` 内部改用 `self.ks.xxx`，外部改用 `caler.ks.xxx` / `res.ks.xxx`
+  （包括 `res.ks.total_eng()`）。
+- 调用方：`src/cli/service/qmcal.rs::dft_with` 的 RKS/UKS 两个分支、`tests/qmcalc.rs`
+  的 RKS/UKS 与球谐格点测试同步改为 `.ks.` 访问；`UksRes` 的 `spin_sq`/`multip()`
+  仍在结果本身上，无需 `.ks.`。`props/moleprop/energy.rs` 只调用 `RKS::xc_eng` 方法，
+  无需改动。
+- 行为不变：仅字段访问方式变化，数值结果一致。
+- 验证：`cargo check --all-targets` 无错误；`cargo test --lib`（40）、
+  `--test qmcalc`（9）、`--test energy`（10）、`--test bondprop`（2）全过。
+
+## 2026-12-08 重构 `hf.rs`（结构化结果 + `times` 数组，不用 Deref）
+
+- `src/qmcal/hf.rs`：`RHFResult` 更名为 `RhfRes`，`calc_uhf` 改为 `run() -> UhfRes`，
+  两者字段平铺（`ele_eng`/`nuc_eng`/`converged`/`niter`/`delta_eng`/`coefs`/`basis`/
+  `form`），各自提供 `total_eng()`；`UhfRes` 额外有 `nela`/`nelb` 与 `multip()`。
+- `src/qmcal/hf.rs`：4 个耗时字段合并为 `pub times: [Duration; 4]`，顺序
+  `[int1e, int2e, scf, jk]`（与 `KsRes.times` 一致，只是没有格点项）。
+- `src/qmcal/hf.rs`：`UHF` 由 `calc_uhf()` 返回元组改为 `run()` 返回 `UhfRes`，并像
+  `UKS` 一样构建 raw 的 `Basis`/`Coefs`（α 块在前、β 块在后）；新增 α≥β 断言。
+  `RHF`/`UHF` 保留原有直接字段（`pub mole` 等），未引入包装结构体，也没有
+  `Deref`/`DerefMut`（字段直接访问：`res.ele_eng`、`caler.screen`）。
+- 调用方：`src/cli/service/qmcal.rs::hf_with` 改为 `res.times` 解构；导出波函数继续
+  直接移动 `res.basis`/`res.coefs`。`tests/energy.rs`、`tests/qmcalc.rs` 同步使用扁平
+  字段（无需 `.hf.`）。
+- 行为变化：RHF 数值不变；UHF 由返回 `(能量, 轨道能, 系数)` 元组改为返回结构化结果，
+  并可输出可直接分析的基组/系数（内部仍为简单阻尼 SCF，50 次迭代）。
+- 验证：`cargo check --all-targets` 无错误；`cargo test --test qmcalc --test energy`
+  全过（9 + 10）。
+
+## 2026-12-08 `qmcal dft --list-funcs` 改为子命令 `qmcal dft list-funcs`
+
+- `src/cli/mod.rs`：新增 `DftCmds` 枚举（`list-funcs`，别名 `list`）；`QmcalCmds::Dft`
+  增加可选子命令字段 `cmd: Option<DftCmds>`，移除原来的 `--list-funcs` 标志；
+  `-i/--input` 去掉 `required_unless_present = "list_funcs"`，无输入时在 `run_qmcal`
+  运行时提示。`run_qmcal` 中改为先匹配 `cmd`（`DftCmds::ListFuncs` 时调用
+  `qmcal::func_list()`）。
+- 行为变化：`rswfn qmcal dft list-funcs`（旧 `--list-funcs` / `--list` 不再作为标志，
+  改为 `list` 子命令别名）；正常计算用法 `rswfn qmcal dft -i <文件> ...` 不变。
+- 同步文案：`src/rsxcs/mod.rs` 两处 doc 注释、`README.md` 两处示例改为 `list-funcs`。
+- 验证：`cargo build --bin rswfn` 通过；`qmcal dft --help` 显示 `list-funcs` 子命令；
+  `qmcal dft list-funcs`、`qmcal dft list`（别名）均正常；无 `-i` 时提示缺少输入文件。
+
+## 2026-12-08 `qmcal basis` 更名为 `qmcal list-basis`
+
+- `src/cli/mod.rs`：`QmcalCmds::Basis` 变体更名为 `ListBasis`，命令名改为
+  `list-basis`（`#[command(name = "list-basis", alias = "basis")]`），旧的
+  `basis` 作为别名继续可用；`run_qmcal` 匹配分支同步更新。
+- `-b` 帮助文案与 `Basis::from_name` / `load_calc_mole` 的提示此前已指向
+  `rswfn qmcal list-basis`，无需改动。
+- 验证：`cargo check --bin rswfn` 通过；`rswfn qmcal --help` 显示 `list-basis`，
+  `rswfn qmcal list-basis` 与旧别名 `rswfn qmcal basis` 均可正常解析。
+
+## 2026-12-08 SCF 初猜改为显式枚举 `Guess`，新增核心哈密顿量初猜
+
+- `src/qmcal/guess.rs`：新增 `Guess` 枚举（`Sad` / `Hcore`）及其 `from_name`、
+  `name`、`dmat`（闭壳层总密度）、`udmat`（开壳层 α/β 密度）；新增
+  `hcore_cmat`（`C = X · eigh(X H X)`）与 `hcore_dmat`（`D = 2 C_occ C_occᵀ`）。
+  `Guess::Sad` 在原子块无法正交化时自动退回 `Hcore`（与原 `sad_dmat` 行为一致）。
+- `src/qmcal/hf.rs`：`RHF` 的 `use_sad: bool` 字段改为 `guess: Guess`；
+  `RHF::new(mole, guess)` 必须显式指定初猜方法；`run` 改用 `self.guess.dmat`。
+- `src/qmcal/ks.rs`：`KS` 的 `use_sad` 改为 `guess: Guess`；
+  `KS::new` / `RKS::new` / `UKS::new` 增加 `guess` 参数。开壳层 UKS 用
+  `self.guess.udmat`：`Hcore` 对 α、β 分别按电子数填充，`Sad` 按电子数比例拆分
+  总密度（闭壳层极限各占一半）。
+- `src/qmcal/lks.rs`：`LKS` 增加 `guess` 字段，`new` / `from_name` / `with_grid`
+  增加 `guess` 参数；在 π 约化基上实现 SAD（只统计参与 π 轨道的原子核电荷，
+  使 π 电子按比例分摊），`Hcore` 直接对角化 π 子块。
+- `src/cli/service/qmcal.rs`：`ScfOptions` 增加 `guess`（默认 `Guess::Sad`），
+  `hf_with` / `dft_with` / `lks_with` 传给对应计算器。
+- `src/cli/mod.rs`：`qmcal hf` / `dft` / `lks` 新增 `--guess <sad|hcore>`（默认 `sad`），
+  并在 `run_qmcal` 中用 `parse_guess` 解析。
+- 同步调用点：`src/props/moleprop/energy.rs`（`RKS::new` 传 `Guess::Hcore`）、
+  `tests/qmcalc.rs`、`tests/energy.rs`。
+- 行为变化：此前 RHF 默认 SAD、DFT 因 `use_sad=false` 实际走核心哈密顿量；
+  现在 CLI 统一默认 `--guess sad`（DFT 也会先用 SAD），可用 `--guess hcore` 恢复核心哈密顿量。
+- 验证：`cargo check --all-targets` 无错误；`cargo test --test qmcalc --test energy` 全过（9 + 10）。
+
+## 2026-12-08 新增 KS-DFT 计算方法文档（typst + pdf）
+
+- 新增 `docs/KS计算方法.typ` 并导出 `docs/KS计算方法.pdf`（typst 0.15.1）：总结 KS 计算的方法流程、原理与各物理量公式：
+  - 总体流程（准备/建格点/预计算基函数/初猜/SCF 循环/收尾）；
+  - 数值积分格点（径向 Mura–Knowles、Lebedev 角向、径向-角向剪枝、Becke 分区权重）；
+  - 格点上基函数值 $chi$ 与梯度 $nabla chi$（raw 布局、sph 壳层笛卡尔->球谐组合）；
+  - 密度、梯度与 $sigma$（RKS/UKS）；交换关联能密度/势与 XC 矩阵（GGA、自旋极化）；
+  - 库伦/交换矩阵 $J,K$（Schwarz 筛选）；Fock 矩阵与能量公式；
+  - SCF 迭代（正交化 $S^(-1/2)$、初猜/SAD、DIIS/阻尼、收敛判据）；UKS 自旋量（$⟨S^2⟩$、多重度）；
+  - 参数默认值表（nrad 99、nsph 590、prune、ato_cut 12、screen 1e-11、max_mem 8000 MB、conv 1e-8、max_iter 100）。
+- 依据源码：`src/qmcal/ks.rs`、`src/props/gridprop/dftgrid.rs`、`src/rsxcs/`、`src/rsint/engine.rs`、`src/maths/mod.rs`、`src/qmcal/{guess,diis}.rs`。
+
+## 2026-12-08 积分形式按每个壳层的 form 决定，移除 `Basis::int_form`
+
+- `src/base/basis.rs`：不再提供整体的 `Basis::int_form()`；积分形式完全由
+  `shls` 中各壳层自己的 `form` 决定。
+- `src/rsint/engine.rs`：`Engine::new(mole, screen, max_mem)` 不再接收 `form`。
+  每个壳层的分量数 `dims`、归一化因子 `fix`、序号置换 `gidx` 均按该壳层记录的
+  `form` 取（raw 布局）。
+- 混合形式（l>=2 同时有 sph 与 car，如 5D+10F）：libcint 单次调用只能统一后端，
+  所以后端选笛卡尔（只要有 car 壳层），再把 sph 壳层逐轴投影到球谐：
+  `to_raw_block` 对每个需要投影的轴做 `T[p,c] = P[c,p]·f_cart[c]/f_sph[p]`，其中
+  `P = sph2car_tmat`（高斯分量顺序）并与 libcint↔高斯置换、归一化因子复合；纯 sph /
+  纯 car 时 `any_tf=false`，直接调用对应后端，不额外拷贝。
+- `src/rsint/rsint.rs`：`calc_int2e("raw")` 同样改为按壳层 form 选后端。
+- `src/base/basis.rs`：删除 `unify_form`。`Atos` 本就同时提供 raw/sph/car 三种数据，
+  `shl.form` 只是记录；需要其它形式时直接从 `atos` 取或自行设标签即可，不必重建基组。
+  原 `unify_form("raw")` 的调用点（hf/ks/lks/writer 需要 owned `Basis`）改用
+  `Basis::clone()`；测试需要球谐版基组时直接改 `shl.form` 再 `Basis::new`。
+- `src/base/basis.rs`：新增 `Basis::from_name(name, atoms, form) -> Result<Basis, String>`：
+  通过 `crate::rsbse::from_name` 按基组名/文件为 `atoms` 加载基组，再把 l>=2 壳层的
+  `form` 设为 `sph`/`car`（`raw` 保留数据原样）；新增单测 `from_name_sets_l2_form`。
+- 调用方：`Engine::new` 去掉 form 实参；`bondprop`/`moleprop` 能量分解、`UHF`
+  统一改用 `"raw"`（与 KS/HF 一致）；`writer::{fch,mfn}` 与 CLI 表头用 `"raw"`。
+- `src/qmcal/{hf,ks}.rs`：删除恒为 `"raw"` 的 `int_form` 字段（`RHF`、`RKS`、
+  `UKS.base`）；积分统一用 `"raw"` 字面量（`mat1e`、`ao_owners`）。结果结构体的
+  `form` 字段保留（固定填 `"raw"`，暂未删以免改 API）。
+- `src/qmcal/ks.rs`：`RKSResult` / `UKSResult` 的 5 个耗时字段
+  (`time_int1e/int2e/scf/jk/grid`) 合并为 `pub times: [Duration; 5]`，顺序为
+  `[int1e, int2e, scf, jk, grid]`；调用方改用数组解构。`RHFResult`/`LKSResult`
+  未在本次范围内，保持原字段。
+- `src/qmcal/ks.rs`：新增公共结构体 `KS`（格点/积分字段 + `new` + `eao_stats`）；
+  `RKS` 与 `UKS` 都持有 `ks: KS` 并 `Deref/DerefMut` 到它，`UKS` 不再用
+  `base: RKS`（`self.base.*` → `self.*`）；CLI 的 `caler.base.*` 同步改为 `caler.*`。
+- `src/qmcal/ks.rs`：新增 `KsRes`（DFT 结果公共字段 + `total_eng`）；`RksRes`/`UksRes`
+  改为持有 `ks: KsRes` 并 `Deref/DerefMut` 到它（`UksRes` 额外保留 `nela`/`nelb`/
+  `spin_sq`，`multip` 仍在其上）。读取用 `res.X`（Deref），移动 `basis`/`coefs`
+  用 `res.ks.*`（CLI 与测试同步）。
+- 新增单测：`engine::tests::cart_projection_matches_sph` 验证“笛卡尔后端 + 逐轴投影”
+  与直接球谐后端在缓存/直接两条路径下都一致（<1e-8）；
+  `engine::tests::mixed_form_store_matches_direct` 验证真正 sph+car 混合基组的缓存与
+  直接路径一致。
+- 验证：`cargo check --all-targets` 无错误无 warning；`cargo test` 全过（lib 39、
+  atomprop 11、bondprop 2、energy 10、gridprop 3、mocv 2、qmcalc 9、reader 2、doctest 1）。
+
+## 2026-12-08 KS 格点 `_ato` 函数不再按 χ 分块，仍用 rayon 并行
+
+- `src/qmcal/ks.rs`：`rks_rho_ato`、`rks_xcmat_ato`、`uks_rho_ato`、`uks_xcmat_ato`
+  不再用 `grid_batch` 把格点切成 χ 分块再做块内矩阵乘；仍用 rayon 并行：
+  rho 按格点 `map`；xcmat 因为是对格点求和，改为**按 V 的行** `into_par_iter().map`
+  （第 `i` 行只算 `j<=i`，利用对称性少算一半，算完镜像拼回矩阵，无需 `fold`/`reduce`）。分块/显著 AO 路径仍由对应的
+  `*_eao` 函数负责（`grid_batch` 仍用于 `RKS::new` 构造分块）。
+- 说明：`_ato` 与 `_eao` 都并行；区别是 `_ato` 用全部 AO、不剪枝，`_eao` 用显著 AO
+  子块。
+- 验证：`cargo check --all-targets` 无 warning；`cargo test --test qmcalc` 9 项全过
+  （RKS/UKS/LKS 数值不变，耗时与原来相当）。
+
+## 2026-12-08 双电子积分支持 raw，KS/HF 改用按壳层 form 的 raw 形式
+
+- `src/rsint/engine.rs`：`Engine::new` 接受 `"raw"`，按统一 l>=2 形式解析（s/p 两
+  种形式等价，等于 `int_form`），使双电子积分（含 Schwarz 筛选/直接 SCF）支持 raw。
+- `src/rsint/rsint.rs`：`calc_int2e` 同样支持 `"raw"`（解析到统一形式）。
+- `src/qmcal/guess.rs`：`ao_owners` 增加 `"raw"` 分支（用 `atos.raws`）。
+- `src/base/basis.rs`：`unify_form("raw")` 改为不做统一（保留每壳层 form）。
+- `src/qmcal/ks.rs`：`ato_wfn_form` 改为 `ato_wfn_raw`，逐壳层按 `shl.form` 求值
+  （car 壳层直取笛卡尔分量，sph 壳层由笛卡尔组合）；`RKS`/`UKS` 的 `int_form` 固定
+  为 `"raw"`，`nato`/`ato_list`/`ato_rads` 均按 raw 布局；结果 basis 用
+  `unify_form("raw")` 即原基组，系数按 raw 存储。
+- `src/qmcal/hf.rs`：`RHF` 同样改用 `"raw"`（`int_form="raw"`，ato_list 用 raws）。
+- `src/qmcal/lks.rs`：π-only LKS 也改用 `"raw"`（`uplo/nato("raw")`、`atos().raws`、
+  `Engine::new(mole, "raw", ..)`、`to_mole`/`expand_coefs` 用 raw；`mat1e_lcs` 与
+  `get_tmat_car` 仍是笛卡尔的局部变换）。因 LKS 的 π 判据（局部 x 指数为奇）本就
+  建立在笛卡尔分量上，仅对笛卡尔基（raw==car）有意义；球谐 l>=2 基组不适用。
+- 说明：`Engine`/`calc_int2e` 的 raw 依赖“l>=2 同属一种形式”的前提；真正混合的
+  l>=2 基组（如 5D+10F）在 `mat1e("raw")` 会走 `car_to_raw` 兜底，而块引擎仍按统一
+  形式，两者布局会不一致（暂不支持）。
+- 验证：`cargo check --all-targets` 无 warning；`cargo test` 全过（lib 78、atomprop
+  11、bondprop 2、energy 10、gridprop 3、mocv 2、qmcalc 9、reader 2、doctest 1）。
+
+## 2026-12-08 单电子积分 `raw` 形式改为按壳层 form 直接计算
+
+- `src/rsint/rsint.rs`：`calc_int1e` 拆成 `calc_int1e_std`（"sph"/"car" 后端）与
+  `calc_int1e_raw`。`"raw"` 不再手工从笛卡尔投影到球谐：当所有 l>=2 壳层同属一种
+  形式时，直接调用该形式（sph 或 car）的 rsint 后端——s/p 壳层两种形式等价，
+  raw 布局也与该形式布局一致；仅当 l>=2 同时存在 sph 与 car（如 5D+10F）时，
+  才用新增的 `car_to_raw` 兜底逐壳层投影（单次后端无法给出混合块）。
+- `src/rsint/mod.rs`：`mat1e`/`mat1e_atms` 直接调用 `calc_int1e(form, cals)`，
+  删除不再需要的 `mat1e_sph`、`mat1e_raw`（以及 `btrans` 依赖）。
+- `src/base/basis.rs`：`get_smat` 直接分别计算 raw/sph/car，不再从 car 派生。
+- `src/qmcal/ks.rs`：修正一处引用已删方法的注释。
+- 验证：`cargo check --all-targets` 无 warning；`cargo test --lib`（37）、
+  `--test atomprop`（11）、`--test bondprop`（2）、`--test energy`（10）、
+  `--test mocv`（2）、`--test qmcalc`（9）全过。
+
+## 2026-12-07 完成 UKS 方法/自由函数拆分并修正 Lebedev 档位语义
+
+- `src/qmcal/ks.rs`：补齐 UKS 各格点函数的自由函数化：
+  - `uks_xcmat_eao` 去掉 `&self`，改为与 `uks_xcmat_ato` 一致的显式参数
+    `(chi0, chi1, ngrid, weits, blocks, rho, vr_a, …, vs_ab)`；
+  - `uks_rho_eao` 的 `blocks: &[Block]` 修正为 `&[GridBlock]`；
+  - `uks_rho_ato` / `uks_xcmat_ato` / `uks_rho_eao` 中对 `chi0`/`chi1` 的切片补 `&`
+    （否则得到未定长 `[f64]`）；
+  - `UKS::calc_rho` 改为接收 `dmat_a`/`dmat_b`，`run` 里补 `use_ao`/`ngrid` 并改为
+    直接调用上述自由函数。
+- `src/qmcal/lks.rs`：跟随重命名 `grid_rho_ato → rks_rho_ato`、
+  `grid_xcmat_ato → rks_xcmat_ato`。
+- 修正 Lebedev 档位语义（重构遗留 bug）：`RKS::new`/`UKS::new` 第 4 个参数本应是
+  **球面格点数**（与 HEAD 的 `with_grid(radial, angular)`、`energy.rs`、CLI 默认
+  590、测试一致），却写成了 `NSPH[lsph]`（按档位索引）——默认 `--angular 590`
+  会 `NSPH[590]` 越界 panic。现改为直接使用点数 `nsph`，删除 `NSPH` 依赖。
+  - `GridOptions.lsph → nsph`（默认 16 → 590），`cli/mod.rs` 构造处同步；
+  - `tests/qmcalc.rs` 恢复原点数：`1 → 74`（`test_rks_c2h4`、
+    `test_uks_closed_shell_matches_rks` 的 RKS/UKS）、`5 → 50`
+    （`test_spherical_basis_ks_grid`）；`test_uks_open_shell` 的 50 本就正确。
+- 验证：`cargo check --all-targets`；`cargo test --lib`（37）、
+  `--test qmcalc`（9）、`--test energy`（10）全过。
+
+## 2026-12-07 `KS` 格点缓存的 AO 归属/半径字段改名
+
+- `src/qmcal/ks.rs`：把 `KS` 的字段 `ao_atm` 改名为 `ato_atms`、`ao_r` 改名为
+  `ato_rads`（与文件内已有的复数命名一致，含义为“每个原子轨道的归属原子 / 有效
+  半径”）；同步修改 `with_grid_prune` 中的局部变量、结构体初始化与 `block_sig`
+  中的 `self.ato_rads`。`ao_by_atm` 保持不变。
+- 验证：`cargo check --lib` 通过，无 warning。
+
+
+## 2026-12-07 移除 `use-rsxcs`/`use-dftxclib` 特性，统一走外部 `rsxcs`
+
+- `Cargo.toml`：`rsxcs` 改为必选依赖（去掉 `optional`），删除 `dftxclib` 依赖与整个
+  `[features]` 段（`default` / `use-rsxcs` / `use-dftxclib` 都不再需要）。
+- `src/rsxcs/mod.rs`：删除 `compile_error!` 与全部 `#[cfg(feature = ...)]` 分支；
+  `eval_rks`/`eval_uks` 固定由 `rsxcs.rs` 提供；`supported()`/`external_funcs()`
+  只保留外部 `rsxcs` 的实现。
+- 删除 `src/rsxcs/hand.rs`（`DFTxclib.F` 直译的内置后端），程序不再保留手写的
+  备选后端。
+- **VWN3 保留并移到 `src/rsxcs/vwn3.rs`**：`rsxcs` 的 `lda_c_vwn_3` 自旋插值与
+  Gaussian 不一致（未极化极限退化为 VWN5），直接替换会让 B3LYP/6-31G(d) 乙烯总
+  能量由 -78.5875 偏到约 -78.5294 Ha（约 58 mHa）。为保持 “B3LYP 与 Gaussian 一致”
+  的既有行为与测试，VWN3 仍用原实现（`rsxcs.rs` 在 `Vwn3` 分量处调用它）。
+- `src/cli/mod.rs`、`docs/密度泛函.md`、`docs/键能量.typ`、`README.md`：删去对
+  `use-rsxcs`/特性开关的描述；`键能量.pdf` 重新导出。
+- 验证：`cargo test --lib`（37）通过；`cargo test --test qmcalc`（9，含 B3LYP 乙烯、
+  开壳层苯负离子）通过；`cargo check --all-targets` 无错误。
+
+## 2026-12-04 修正 `ato_extent` 中的指数错误并理顺变量名
+
+- `src/qmcal/ks.rs` 中 `ato_extent` 的径向包络在改名为 `sph_max` 时被误写成
+  `(-alp * sph_max).exp()`，实际应为 `(-alp * r * r).exp()`：`sph_max` 是 `r^l`，
+  代入后仅 `l = 2` 偶然正确，其余角动量都算成了 `e^{-α r^l}`，导致有效半径失真、
+  进而影响格点剪枝。
+- 恢复指数为 `-α r²`，并把 `r^l` 改名为语义准确的 `r_pow_l`（它是径向幂，真正的
+  角向因子绝对值 ≤ 1 被隐式吸收），径向包络和 `rad_val` 改为 `rad_sum`。
+- 保留 `ang` / `alp` / `coe` 改名（与 `Ato.ang`、`Ato.alps`、`coes` 字段一致）。
+- 验证：`touch src/qmcal/ks.rs && cargo check` 通过，无 warning。
+
+## 2026-12-04 修正 `ato_wfn_form` 中导数布局的注释
+
+- `src/qmcal/ks.rs` 中 `wfn1` 的注释原写作 `[[x_1,y_1,z_1]^T, [x_2,y_2,z_2]^T, ...]`，
+  对应的是按 AO 分组的 `i*3+r` 交错布局，与实际使用的方向优先布局 `r*nato+i` 相反。
+- 改为说明：概念上是 `3×nato` 矩阵 `M[r][i] = ∂φ_i/∂x_r` 的行优先展开
+  `[∂xφ_0..∂xφ_{n-1} | ∂yφ_0.. | ∂zφ_0..]`，`r = 0,1,2` 对应 `x,y,z`。
+- 仅改注释，无行为变化。
+
+## 2026-11-27 基组模块目录恢复为 `src/rsbse/`
+
+- 按使用者要求，把 `src/basis/` 改回 `src/rsbse/`（`pub mod rsbse`）；运行时生成的基组
+  目录仍叫 `basis/`，两者不同层级，不要混淆。
+- 同步位置：`src/lib.rs` 模块声明与文档链接、`src/main.rs`（`mod rsbse;` / `rsbse::init();`）、
+  `src/cli/service/qmcal.rs`、`src/props/moleprop/energy.rs`、`src/reader/{gjf,log}.rs`、
+  `.gitignore`（`!src/rsbse/data/*.txt`）。
+- 上一条记录中的 `src/basis/…` 路径现为 `src/rsbse/…`（功能与行为不变）。
+- 验证：`cargo check --all-targets` 无 warning；`cargo test --lib`（37）与
+  `cargo test --bin rswfn`（78）通过；`qmcal list-basis` 仍会自动创建 `basis/` 并列出 8 个基组。
+
+## 2026-11-27 去掉 rsbse：内置基组 + 运行时可编辑的 basis/ 目录
+
+- 删除 `rsbse` 依赖（以及仅为它引入的 Linux vendored OpenSSL）与 `use-rsbse` 特性，
+  `default` 只剩 `use-rsxcs`。
+- `src/rsbse/` 改名为 `src/basis/`（`pub mod basis`），不再依赖外部数据库：
+  - 内置 8 个常用基组（`src/basis/data/*.txt`，`include_str!` 嵌入）：`6-31G`、
+    `6-31G(d)`、`6-31G(d,p)`、`6-311G(d,p)`、`cc-pVDZ`、`def2-SVP`、`def2-TZVP`、`STO-3G`；
+  - `basis_dir()`：可执行文件所在目录下的 `basis/`（`RSWFN_BASIS_DIR` 可覆盖）；
+  - `init()`：程序入口调用，首次创建目录时把内置基组导出为 `<名字>.txt`；
+  - 查找顺序：显式文件路径 → `basis/` 下的同名文件 → 内置基组（文件优先）；
+  - `basis_entries()` / `supported_names()`：内置 ∪ 文件，按名字排序并合并同名项；
+  - `basis_key()` 处理常见别名（`6-31G**`↔`6-31G(d,p)`、`def2svp`↔`def2-SVP` 等）。
+- `rswfn qmcal list-basis`（`basis` 的别名）：列出「基组名 + 来源（内置 / 文件 / 内置 + 文件）」
+  和当前 `basis/` 目录；不再有 BSE 全库目录与 ✓ 标记。
+- `-b` 既接受基组名，也接受基组文件路径；错误提示同步。
+- 删除 `src/basis/data/basis_names.txt`（776 行 BSE 名单）与全部下载/缓存代码。
+- `.gitignore` 例外改为 `!src/basis/data/*.txt`；README、`docs/pi电子能量.{typ,md}` 同步，
+  并重新导出 PDF。
+- 测试：`src/basis` 用例改为内置基组 + 别名 + 文件优先 + 列表合并；
+  `reader::log` 的作业行断言改为规范名 `6-31G(d)`。
+- 验证：`cargo test --lib`（37）、`cargo test --bin rswfn`（78）通过；`list-basis` 首次运行
+  创建 `basis/` 并导出 8 个 txt；`-b sto-3g` 与 `-b target/debug/basis/STO-3G.txt` 结果一致；
+  将 `def2-SVP.txt` 覆盖为 STO-3G 数据后 `-b def2-SVP` 得到 36 个基函数（文件优先生效）；
+  自定义 `my-test.txt` 会列为「文件」并可直接 `-b my-test` 使用。
+
+## 2026-11-27 `qmcal basis` 列出 BSE 全库并标记本地可用
+
+- 新增内置目录 `src/rsbse/data/basis_names.txt`（776 个基组名，来自 BSE
+  `/api/metadata` 的 `display_name`，一行一个），因此无数据包、无网络也能列出全库。
+- `src/rsbse/mod.rs`：
+  - `all_basis_names()`：目录快照 ∪ 本地 BSE 数据，按归一化名排序去重；
+  - `supported_names()` 改为 `all_basis_names()` 的兼容别名（顺带让 gjf 作业行能识别全库基组名）；
+  - 新增 `LocalBasis` / `local_basis()`：判断某基组是否**本地可用**（内置 / 本地 BSE 数据 / 已下载缓存）；
+  - 名字归一化统一走 `bse_name()`，所以 `6-31G**` 与 `6-31g(d,p)` 视为同一个基组；
+  - 拆分 `cache_key` → `cache_prefix` + `sanitize`，供缓存扫描复用。
+- `rswfn qmcal basis`（新增别名 `list-basis`）：输出两列——`✓ ` / 空格 + 基组名，
+  标题给出“共 N 个，其中本地可用 M 个”，备注解释标记含义；未装 BSE 数据时额外提示如何安装。
+- 测试：新增 `basis_catalog_lists_all_names`（目录需 >100 条、含 `def2-SVP`/`6-31G*`/`cc-pV5Z`、
+  按归一化名有序且无重复、内置基组必须标记为本地可用）。
+- 验证：`cargo test --lib`（37）、`cargo test --bin rswfn`（78）通过；
+  `rswfn qmcal basis` 输出 776 行，10 行带 ✓（8 组内置数据覆盖 10 个 BSE 名字）；
+  `rswfn qmcal list-basis` 别名可用。
+
+## 2026-11-27 基组：内置常见基组 + 按需下载
+
+- 回答“一定要下载完整数据包吗”：不用。改为三层查找：
+  1. **内置常见基组**（随程序发布，离线可用）：`STO-3G`、`6-31G`、`6-31G(d)`、
+     `6-31G(d,p)`、`6-311G(d,p)`、`cc-pVDZ`、`def2-SVP`、`def2-TZVP`（H–Kr，全电子）；
+  2. 本地 BSE 数据（若用户装过 `bse fetch-data` / 设了 `BSE_DATA_DIR`）；
+  3. **按需下载单个基组**：BSE REST API `…/api/basis/<name>/format/gaussian94?elements=…`，
+     只下载分子涉及的元素，写到缓存目录（`RSWFN_BASIS_CACHE`，否则平台缓存目录）。
+- 数据文件：`src/rsbse/data/*.txt`（Gaussian94 文本，来自 BSE v0.12），
+  用 `include_str!` 嵌入；`.gitignore` 增加 `!src/rsbse/data/*.txt` 例外。
+  （上一版曾把内嵌基组全部删除，本版按需求重新内置一组常用基组，
+  但仍以 BSE 为唯一基组来源，不再维护自写基组文件。）
+- `src/rsbse/mod.rs`：新增 `builtin_names()`、`builtin_basis()`、`downloaded_basis()`、
+  `cache_dir()`、`cache_key()`、`element_list()`、`url_encode()`；
+  `from_name` 改为三层回退；`supported_names()` = 内置 + 本地 BSE（不联网）。
+  `6-311G**`（即 `6-311G(2df,2pd)` 的常见写法）也加入名字映射。
+- `qmcal basis`：默认列出内置基组（无数据也可用），有本地 BSE 数据时并入全库；
+  提示其他基组在 `-b` 首次使用时自动下载并缓存。`-b` 帮助文案同步。
+- 测试：新增 `builtin_basis_sets_parse`（逐个解析内置基组，并验证 `from_name` 离线可用）；
+  `reader::gjf::parse_basis_only_line` 去掉“无数据则跳过”，因为内置名已能识别。
+- 验证：`cargo test --lib`（36）、`cargo test --bin rswfn`（77）通过；
+  `rswfn qmcal hf -i moles/C6H6.fch -b sto-3g` 离线跑通；
+  用预置缓存文件验证了缓存命中路径（本机直连 BSE 被网络策略阻断，
+  但 API 端点/参数已用 curl 验证，内置数据就来自同一端点）。
+
+## 2026-11-27 移除内嵌基组，基组统一走 BSE
+
+- 按“只用 rsbse”的决定，删除 `src/rsbse/txts/`（6-31G(d,p) / def2-SVP / STO-3G 三个
+  内嵌基组）以及生成它们的 `build.rs`；`include!(basis_sets.rs)`、内嵌后端分支与
+  回退逻辑一并移除。
+- `Cargo.toml`：`rsbse` 改为必选依赖，删除 `use-rsbse` 特性（`default` 只剩 `use-rsxcs`）。
+- `src/rsbse/mod.rs`：`from_name` / `supported_names` / `bse_available` 只走 BSE；
+  `bse_name` 仍把 `6-31g(d,p)`、`6-31g(d)` 映射到 BSE 的 `6-31G**` / `6-31G*`。
+  使用前需要本地 BSE 数据（`bse fetch-data`，或 `BSE_DATA_DIR` 指向现有目录）。
+- `rswfn qmcal basis`：未检测到 BSE 数据时直接报错并提示安装方式；有数据时标题
+  标注 “Basis Set Exchange”，只列 BSE 全库（不再混入内嵌基组名）。
+- `-b` 的帮助文案改为“来自 BSE 数据库 … 用 `rswfn qmcal basis` 查看全部”（hf/dft/lks 三处）。
+- 测试：删除内嵌基组的 3 个用例；`test_read_gaussian_basis` 改为内联 STO-3G 文本，
+  仍覆盖 `read_basis` / `from_text`；BSE 用例去掉 cfg、无数据时跳过；
+  `reader::gjf::parse_basis_only_line` 需要基组清单才能识别“基组单独成词”的写法，
+  无 BSE 数据时跳过。
+- `.gitignore` 去掉 `!src/rsbse/txts/*.txt`；README 的 Feature flags 章节改为
+  “Basis sets and functionals”，说明基组只来自 BSE 且需要安装数据。
+- 验证：`cargo check --all-targets` 无 warning；`cargo test --lib`（35）、
+  `cargo test --bin rswfn`（76）通过；用临时 `BSE_DATA_DIR` 验证 `rswfn qmcal basis`
+  只列出 BSE 名字（4 个假条目），无数据时给出安装提示。
+
+## 2026-11-27 修复 rsbse 后端未生效（`use-rsbase` → `use-rsbse`）
+
+- 现象：默认启用 `use-rsbse`（BSE 数据库）时，`rswfn qmcal basis` 只列出内嵌
+  `src/rsbse/txts` 的 3 个基组，与“BSE 全库”的预期不符。
+- 根因：`src/rsbse/mod.rs` 的 cfg 判定写成了 `use-rsbase`，与 `Cargo.toml` 声明的
+  `use-rsbse` 不一致，所以 BSE 分支从未参与编译；该分支引用的 `rsbse_ext` 别名也
+  未定义。notes 里早先记的“遗留：`use-rsbase` 未声明”就是这个。
+- 修复：
+  - cfg 全部改为 `use-rsbse`，并补 `#[cfg(feature = "use-rsbse")] use ::rsbse as rsbse_ext;`；
+  - `Options` 改用公开字段（0.12.1 没有 `header()` 方法）；
+  - 改为“BSE 优先 + 内嵌回退”：`from_name` 先查 BSE，失败或缺元素时回退 `txts`；
+    `supported_names` 返回两者并集（按归一化名去重、排序）；
+  - 新增 `bse_available()`；`qmcal basis` 未装 BSE 数据时给出安装提示
+    （`bse fetch-data` / `BSE_DATA_DIR`），装了则标注来源；
+  - 内嵌数据改为无条件 include（作为回退后端），新增 `embedded_basis_fallback` 测试。
+- 顺带修复 `Cargo.toml`：`use-rsint` 特性与已必选的 `rsint` 依赖冲突，导致清单
+  无法解析（`dep:rsint` 要求 optional）；按 0.2.0 的既定设计删除该特性与 default 项。
+- 验证：`cargo test --lib`（36）、`cargo test --bin rswfn`（77）全部通过；无
+  `unexpected cfg` 告警；用临时 `BSE_DATA_DIR`（伪造 METADATA.json）验证并集与去重：
+  列出 6 个基组并标注“内置 + BSE”；本机未装 BSE 数据时列出 3 个内置基组并提示安装方式。
+
+## 2026-11-27 qmcal 增加基组/泛函清单
+
+- 新增 `rswfn qmcal basis`：列出当前构建可用的全部基组（`rsbse::supported_names()`，
+  内置后端即 `src/rsbse/txts` 下收录的基组）。
+- `rswfn qmcal dft` 新增 `--list-funcs`（别名 `--list`）：列出内置名（svwn5/blyp/
+  bp86/pbe/pbe0/b3lyp）与外部 libxc 泛函（名称/家族/类型/说明）。因为要能不带输入
+  文件运行，`-i/--input` 改为 `required_unless_present = "list_funcs"`。
+- 库层：`src/rsxcs/mod.rs` 新增 `XcFunc::describe()` 与 `ExternalFunc` /
+  `external_funcs()`（内置后端下为空），供清单渲染复用。
+- 服务层：`src/cli/service/qmcal.rs` 新增 `basis_list()` / `func_list()`，均为普通
+  `Report`，所以 `--json` 也可用。
+- README 补充两个发现性命令；TUI 菜单暂未加（与 `list` 一样只属于 CLI 辅助命令）。
+- 验证：`rswfn qmcal basis`、`rswfn qmcal dft --list-funcs`、`rswfn qmcal dft --json`、
+  `rswfn qmcal dft`（无 `-i` 时仍报缺少 `--input`）、`rswfn list`。
+
+## 2026-12-02 能量分解直接吃自算波函数，并支持 HF
+
+- `rsxcs`：`XcFunc` 新增 `HF` 变体——没有 DFT 分量（`parts()` 为空）、
+  `exact_x() = 1`、`is_hybrid() = false`；`from_name` 识别 `hf`/`rhf`/`uhf`，
+  高斯作业行里的 `RHF`、`UHF` 现在也能被识别（此前一率报「文件中未识别到交换相关泛函（可能为 HF）」）。
+  `HF` 不进 `ALL`/`supported_names()`：它不是 DFT 泛函，`qmcal dft -f hf`
+  虽能跑通但等于用格点做 RHF，SCF 仍应用 `qmcal hf`。
+- `qmcal::ks::RKS::xc_eng` 在 HF 下直接返回 0，不再求格点密度；`qmcal dft -f hf`
+  会被直接拒绝并提示用 `qmcal hf`（否则会白跑一遍格点）。
+- `props/moleprop/energy.rs`：新增 `prepare(mole, func)` 作为唯一解析入口
+  （显式泛函优先，否则按旧逻辑读 log/out/fch/fchk），以及 `xc_engs`
+  （HF 下跳过 `RKS` 构造，其它泛函仍只建一次格点）。`Calculator` 新增
+  `with_func`/`set_func` 与 `func: Option<XcFunc>` 字段。
+- `props/bondprop/energy.rs` 同步新增 `with_func`/`set_func`；`energy_v1`、
+  `energy_v2` 的 `bond_parts` 改为接收 `Option<XcFunc>` 并共用 `prepare`。
+  核排斥能改由 `Atoms::nuc_eng()` 计算，HF 分解因此完全不碰格点。
+- `writer/fch.rs`：`FchWriter` 新增 `route: Option<String>`；`qmcal hf` /
+  `qmcal dft` 导出的 fch 头部写一行 `#p r{method}/{basis}`（开壳层用 `u`，
+  基组名未知时写 `#p rhf`），读回即可被能量分解识别，不必再传 `--func`。
+- CLI：`bondprop energy`、`moleprop pi-energy` 新增 `-f/--func`（`hf`、`b3lyp` 等）；
+  TUI 对应表单新增「泛函（留空从文件读取，可填 hf）」文本框。README 示例同步。
+- 测试（`tests/energy.rs`，4 个新用例）：RHF/6-31G(d) 乙烯的键分解与 π 分解
+  闭合误差 < 1e-8、`E_cross_xc` 严格为 0、`E_total` 复现 SCF 总能量（< 1e-6）；
+  写 fch 后不传 `--func` 也能分解；无来源文件且无泛函时报错提示 `--func`。
+- 验证：`cargo check --all-targets --locked` 通过，`cargo test --locked` 全部
+  通过（qmcalc 8/8、energy 8/8、bondprop 2/2、gridprop 3/3、mocv 2/2、
+  reader 2/2、doc-test 1/1）；实机 `rswfn qmcal hf -i moles/C2H4.out -o c2h4.fch`
+  后再 `rswfn bondprop energy 1 2 c2h4.fch`，总能量 -78.0310681053 Ha 与 SCF 的
+  -78.0310681238 Ha 相差 1.8e-8，`ΔE_xc` 为 0；`qmcal dft`（B3LYP）导出的 fch
+  头部为 `#p rb3lyp`，分解总能量 -78.5874477 与 SCF -78.5874593 相差 1.2e-5 Ha
+  （数值格点误差，与旧行为一致）。
+- 文档：新增 `docs/能量分解接口.typ`（含片段间 EDA 的路线图），并更新
+  `docs/键能量.typ`、`docs/pi电子能量.typ` 中关于 `prepare_log` 与适用范围的描述。
+- 已知问题（未在本次处理）：`props/fragprop/energy.rs::EIEBA` 仍是未接线的
+  片段静电能雏形，第 29 行把 `fragB` 写成了 `fragA`，且电子-电子项是
+  O(N_g²) 双循环，等做片段模块（EDA L0）时一并重写。
+
+
+## 2026-12-03 π 片段支持“仅 π 分子轨道”（`--pi-mo`）与单原子 LKS 修复
+
+- `bondprop energy --pi pocv|mocv --pi-mo`：在 π 投影后只保留 π 权重 > 0.9 的占据
+  轨道（权重用 cᵀSc 计算），丢掉 σ 轨道的小 π 分量。对平面共轭分子（乙烯/苯）σ 的
+  π 投影本来就是零，因此结果与不带 `--pi-mo` 相同；该开关用于把“只保留 π MO”
+  的意图显式化，并便于处理有 σ–π 混合的体系。
+- `bondprop energy --pi ... --pi-norm N`：把片段 π 密度按 λ = N / Tr(D·S) 归一化到
+  N 个电子（形状不变）。用于“该片段只放 N 个 π 电子”的模型；注意块度规 Tr(D·S)
+  与 Mulliken 布居不同（乙烯 C1：0.737 vs 0.995），归一化会改变密度幅度。
+- 单原子 LKS 修复见下一条：`direction::LCS` 对空邻居返回 `None`，`tests/qmcalc.rs`
+  新增 `test_lks_single_atom`。
+- 实机：乙烯 C1–C2 `--pi pocv --pi-mo`：`E_bond=-10.652352` Ha、`E_nuc=+14.321480` Ha；
+  只留两个 C 核做 LKS（C2 片段、2 π 电子、π 约化基 8/30）：`E_π=-12.639954` Ha、
+  `E_nuc=+14.321480` Ha。两者差约 2 Ha，是 π MO 在 2 核场里的轨道弛豫。
+- 测试：`cargo test --test energy` 10/10、`--test qmcalc` 9/9 通过。
+
+## 2026-12-03 单原子 LKS：空邻居的局部坐标系保护
+
+- `src/props/atomprop/direction.rs`：`LCS` 在 `atoms.nebs(atm)` 为空时直接返回 `None`。
+  此前孤立原子会走到 `Atoms::cent(&[])`，空列表除零得到 NaN，在 `Vec3::from_arr`
+  的断言处崩溃（`qmcal lks` 单原子输入必崩）。
+- 行为：单原子没有平面可定义 π 方向，`LKS` 会按既有逻辑退回 `RLCS`（随机但确定的坐标系）；
+  单原子体系旋转不变，能量可复现。
+- 测试：`tests/qmcalc.rs::test_lks_single_atom`（C 原子、6-31G(d,p)、2 个 π 电子：
+  π 约化基 4/15、SCF 收敛、轨道能有限），`cargo test --test qmcalc` 9/9 通过。
+- 实机：`rswfn qmcal lks -i C.xyz -b 6-31G(d,p) --npi-elec 2` 给出
+  `E_π = -7.504928 Ha`、占据 π 轨道 `-3.088182 Ha`（单核，E_nuc = 0）。
+  注意这是 p_z² 的 2 电子闭壳层模型；孤立 C 原子的 π 成分只有 1 个电子，
+  单电子能量由 `examples/atom_pi_1e.rs` 在 p_z 子空间解 `H c = ε S c` 给出：
+  `ε = -4.127052 Ha`（单电子无 e-e，即裸核模型的 α）。
+
+## 2026-12-02 键能量分解新增 π 版本（`--pi pocv|mocv`）
+
+- `src/props/bondprop/energy_v2.rs`：新增 `PiMethod`、`bond_parts_pi`、`decompose_pi`。
+  π 投影（POCV/MOCV）后只保留成键两原子的系数得到 `D_bond = P D_π P`，
+  `D_rest = D_π − D_bond`；电子-核吸引与核-核排斥仍只保留两个原子，
+  `E_bond + E_rest + E_cross = E_elec` 精确成立。
+- `src/props/bondprop/energy.rs`：公开 `bond_parts_pi` / `bond_energy_pi`。
+- CLI：`rswfn bondprop energy 1 2 x.fch --pi pocv|mocv`（自动启用两核模型）；
+  两个原子序号相同时（`1 1`）表示单原子 π 片段：只保留一个原子的 π 系数与一个核，
+  `E_nuc = 0`。TUI「键能量分解」新增「π 方法」文本框；README 示例同步。
+- 说明：`E_bond` 是"两原子 π 密度块在它们自己的核场里"的能量，不做归一/重优化，
+  与 BLW 的块内变分不是一回事；`E_total` 含两核排斥，是模型量，不是键能。
+- 测试：`tests/energy.rs::test_bond_energy_pi_v2_c2h4`（乙烯 C1–C4：分解闭合、
+  POCV 的 `E_rest` 为 0、`E_nuc` 只含两核）与
+  `test_bond_energy_pi_atom_c2h4`（单原子：闭合、`E_nuc = 0`、`E_rest` 为另一碳的 π 密度）；
+  `cargo test --test energy` 10/10 通过。
+- 验证：苯 C1–C2 `--pi pocv`：`E_bond=-9.393468` Ha、`E_nuc=+13.643108` Ha；
+  乙烯 C1–C2：`E_bond=-10.652352` Ha、`E_nuc=+14.321480` Ha；单原子苯 C1：
+  `E_bond=-2.571316` Ha（0.7319 e），乙烯 C1：`E_bond=-2.572926` Ha（0.7367 e）。
+  不带 `--pi` 的 `--pair-nuc` 结果不变（苯 C1–C2 `E_bond=-88.5209641603` Ha）。
+
+## 2026-11-30 键级分解固定保留其余原子系数
+
+- `bondprop::order::Calculator::decom` 去掉 `keep_other` 参数，固定保留其余原子的
+  轨道系数（只对 `ai`、`aj` 两个原子做 σ/π/δ/φ 投影）。
+- 服务层 `decom` 去掉 `pair_only` 参数；CLI 移除 `--pair-only`；TUI「键级分解」
+  移除「仅保留这两个原子」开关。README 同步。
+- 验证：乙烯 C1–H2 σ 键级固定为 `0.945161`（保留其余原子系数）；
+  `cargo test --test bondprop` 通过。
+
+## 2026-11-30 键级分解默认保留其余原子系数
+
+- 默认行为改为 `keep_other = true`：`bondprop order decom` 现在默认保留其余原子的
+  轨道系数（参与键级的环境贡献）。
+- CLI 选项由 `--keep-other` 改为 `--pair-only`：指定后只保留这两个原子的系数，
+  其余原子置零。TUI「键级分解」同步为「仅保留这两个原子」开关（默认关）。
+- 服务层 `decom` 的参数改为 `pair_only`，内部取反后传给库函数
+  `Calculator::decom`。
+
+## 2026-11-30 键能量分解与 π 能量分解支持 fch/fchk 输入
+
+- `props/moleprop/energy.rs`：`prepare_log` 从「仅支持 log/out」扩展到
+  log/out/fch/fchk；fch/fchk 的泛函从头部作业行读取，log/out 仍走 route 行。
+- `reader/fch.rs`：新增 `FchReader::read_gau_job`，在前 8 行中寻找含泛函的作业行
+  （高斯 fchk 第 2 行形如 `SP RB3LYP ... 6-31G(d)`）；本程序写出的 fch 没有该行，
+  此时返回 `None` 并给出提示。
+- CLI 文档同步：`bondprop energy` 与 `moleprop pi-energy` 的 filepath/帮助文本。
+- 验证：`rswfn bondprop energy 1 2 C6H6.fch`、`--pair-nuc` 与
+  `moleprop pi-energy C6H6.fch` 均可运行；`E_total=-232.2473537` 与 log 的
+  `-232.2473851` 一致。新增 `tests/energy.rs::test_bond_energy_fch_c6h6`。
+
+## 2026-11-30 键级分解新增 keep-other 开关
+
+- `props/orbtprop/obtmat.rs`：`Calculator::mocv` 新增 `keep_other` 参数。为真时
+  `cmat_mocv` 从原始球谐系数拷贝，只覆盖 `stms` 中原子（即键级分解的两个原子）
+  的系数，其余原子保持原值；为假时仍是原行为（其余原子系数置零）。
+- `props/bondprop/order.rs`：`Calculator::mocv`、`decom` 透传 `keep_other`；
+  `bound` 与 `dev` 中的调用传 `false`；`obtmat::pi_mocv` 与 `charge::mocv` 也传
+  `false`，保持原有行为。
+- CLI：`rswfn bondprop order decom ... --keep-other`；TUI「键级分解」新增
+  「保留其他原子系数」开关。服务层标题与备注同步。
+- 验证：乙烯 C1–H2，σ 键级在只保留两原子时为 `1.101891`，`--keep-other` 时为
+  `0.945161`；`cargo check --all-targets` 通过。
+
+## 2026-11-30 键能量分解 v2：核只保留成键两原子
+
+- 新增 `src/props/bondprop/energy_v2.rs`：沿用 v1 的密度分解（`D_bond` / `D_rest`），
+  但单电子哈密顿量的电子-核吸引只来自成键的两个原子，`E_nuc` 也只计这两个原子
+  之间的核排斥。`E_bond + E_rest + E_cross = E_elec` 仍然精确成立。
+- `src/rsint/mod.rs`：新增 `RsInt::mat1e_atms`，计算时把非指定原子的核电荷临时置零，
+  从而只保留指定原子核的电子-核吸引（重叠/动能不受影响）。
+- `props/bondprop/{mod,energy}.rs`：注册 `energy_v2`，公开
+  `Calculator::bond_parts_v2` 与 `Calculator::bond_energy_v2`；`bond_parts` 仍走 v1。
+- CLI：`rswfn bondprop energy ... --pair-nuc` 使用 v2；TUI「键能量分解」新增
+  「仅保留成键两原子核 (v2)」开关。报告中 v2 的 `E_nuc` 标注为「仅两原子」。
+- 测试：`tests/energy.rs` 新增 `test_bond_energy_v2_c2h4`，验证分解闭合、`E_nuc`
+  等于两原子核排斥，且与 v1 的 `E_nuc` 不同。
+
+## 2026-11-28 删除未使用的 `space` 模块
+
+- 删除 `src/space.rs`（`get_grids` / `a2m_weits` / `calc_EIEBA`）。该模块经搜索全仓
+  均无调用方，且相同功能已在 `props/gridprop/dftgrid.rs`（`Calculator::a2m_weits`）与
+  `props/gridprop/topolog.rs`（`Calculator::get_grids`）中各自实现。
+- `lib.rs`：移除 `pub mod space;` 及其模块文档列表中的对应条目，避免残留断链。
+- 仅库受影响（二进制原本就不编译 `space`）；`cargo check --lib --all-features` 通过。
+
+## 2026-11-28 将 `service/` 与 `report.rs` 也移入 `src/cli/`
+
+- 目标：让 `src/cli/` 成为「整个终端应用」的边界——删除它即剩下去掉终端入口的纯库代码
+  （`lib.rs` 里的 `base/datas/props/...`）。`service` 与 `report` 之前只参与二进制
+  编译、不在 `lib.rs` 中，故归入 `cli/` 更符合这一分层。
+- 移动：`src/service/` → `src/cli/service/`（含 8 个文件）；`src/report.rs` →
+  `src/cli/report.rs`。
+- `main.rs`：移除 `mod report; mod service;`（现在都挂在 `cli` 下）。
+- `cli/mod.rs`：声明 `pub mod report; pub mod service;`；引入改为
+  `use self::report::{...}`、`use self::service::{atomprop, ...}`（因 `pub mod` 已把
+  `service` 带入作用域，`service::load_mole` 照常可用）。
+- `cli/tui.rs`：`use super::report::Report;`、`use super::service::{...}`。
+- `cli/viewer.rs`：`crate::service::load_mole` → `super::service::load_mole`。
+- `cli/service/*.rs`：`crate::report` → `crate::cli::report`（9 处）。
+- 注：`service`/`report` 本身与终端无关，只是当前仅服务于该应用；若将来要把分析
+  API 暴露给其它前端，应将二者从 `cli/` 提到库（`lib.rs`）。
+- `cargo check --bins` / `--all-targets` 通过。
+
+## 2026-11-28 将 CLI / TUI 归入 `src/cli/` 目录
+
+- 新建 `src/cli/`，把顶层 `cli.rs`、`tui.rs`、`viewer.rs` 移入为
+  `cli/mod.rs`、`cli/tui.rs`、`cli/viewer.rs`。`viewer` 为 CLI 与 TUI 共用的
+  终端分子查看/渲染逻辑，随二者一起归档。
+- `main.rs`：移除 `mod tui; mod viewer;`，TUI 入口改为 `cli::tui::run(...)`；
+  `cli::main()` 不变（`mod cli;` 现在解析到 `src/cli/mod.rs`）。
+- `cli/mod.rs` 声明 `pub mod tui; pub mod viewer;`（`viewer` 因 `pub mod` 已在
+  作用域内，删去多余的 `use self::viewer;`）；`cli/tui.rs` 的引入改为
+  `use super::viewer::{self, View};`。
+- `report.rs`、`service/`、`dev.rs` 当时留在顶层：`report` 与 `service` 被后端和
+  前端共用，`dev` 为开发调试工具（后续已按需求把 `report`/`service` 移入 `cli/`，见上条）。
+- `cargo check --bins` / `--all-targets` 通过。
+
 ## 2026-11-27 发布 v0.2.1
 
 - 版本 0.2.0 → 0.2.1（`Cargo.toml`、`Cargo.lock`；README 与 `docs/install.md`
@@ -622,3 +1287,50 @@
 - 实机验证：`rswfn bondprop energy 1 2 sp5d_s4.log`（6-311++G(d,p)，5D/7F，144 个
   基函数）现在能正常输出键能分解；对应的 6D 日志结果相差在纯/笛卡尔 d 的
   预期范围内。
+
+## 2026-11-28 内置 DFTxclib 后端拆成独立 crate `dftxclib`
+
+- 新目录 `E:\code\DFTxclib`（crate `dftxclib 0.1.0`，与 rswfn 分离，尚无 git 仓库）：
+  - `src/DFTxclib.rs`：原 `src/rsxcs/DFTxclib.rs`（16,677 行 Fortran 直译）整体迁入，
+    函数签名与 `DFTxclib.F` 一一对应，未做逻辑修改；
+  - `fortran/DFTxclib.F`：原 `protos/26.04.01/DFTxclib.F` 原样迁入（SHA-256 一致）；
+  - `fortran/*.f90`（22 个）与 `scripts/split_fortran.py`：原 `protos/26.04.01/` 的
+    切分产物与 `26.04.01_生成泛函代码.py` 一并迁入，脚本改为读 `fortran/DFTxclib.F`；
+  - 新增 `src/lib.rs`（crate 文档 + re-export）、`tests/lda_x.rs`（LDA 交换解析值 +
+    2^(1/3) 自旋标度）、`NOTICE`（CCLRC 版权/引用条款）、README 与 MIT/Apache 许可；
+    原 `src/rsxcs/README.md`（参数说明）移到 `docs/接口说明.md`。
+- `Cargo.toml`：新增可选依赖 `dftxclib = { version = "0.1.0", optional = true }`（走
+  crates.io；本地同时改库时可用 `.cargo/config.toml` 的 `[patch.crates-io]` 指回
+  `E:\code\DFTxclib`）与特性 `use-dftxclib = ["dep:dftxclib"]`；默认特性不变（仍走外部 `rsxcs`）。
+- `src/rsxcs/hand.rs`：删除 `#[path = "DFTxclib.rs"] mod DFTxclib`，改为在 backend
+  模块内 `use dftxclib as DFTxclib`；backend 模块与导出改为
+  `#[cfg(all(feature = "use-dftxclib", not(feature = "use-rsxcs")))]`。
+- `src/rsxcs/mod.rs`：新增“两个后端都未启用”的 `compile_error!`，模块文档同步。
+- 行为变化：`--no-default-features` 不再单独可用，内置后端要显式写出
+  `cargo build --no-default-features --features use-dftxclib`；README 已同步。
+- 发布：`dftxclib 0.1.0` 已发布到 crates.io
+  （<https://crates.io/crates/dftxclib>）并推送到
+  <https://github.com/qmlCoder/DFTxclib>；rswfn 侧依赖改回 registry 版本，
+  不再引用 `../DFTxclib` 路径，克隆本仓库可直接构建。
+- 验证：
+  - 新 crate `cargo test`：2 个集成测试 + 1 个 doctest 全过；
+    `scripts/split_fortran.py` 重跑后 22 个 `.f90` 哈希不变；
+  - `cargo check --lib`（默认 `use-rsxcs`）通过；
+  - `cargo check --lib --no-default-features --features use-dftxclib` 通过；
+  - `cargo test --test qmcalc`（默认 `use-rsxcs`）：8/8 通过；
+  - `cargo test --test qmcalc --no-default-features --features use-dftxclib`：8/8 通过
+    （RHF/RKS/UKS/LKS 能量与格点测试，说明拆分未改变数值行为）；
+  - `cargo check --lib --no-default-features` 按预期报出 compile_error。
+
+## 2026-12-07 补全 Lebedev `sph_grids` 高阶格点
+
+- `src/datas/lebedev.rs`：`sph_grids` 之前只映射到 590 点，770–5810 的 `ldXXXX`
+  函数虽已实现却不可达；现补全 match 分支（770, 974, 1202, 1454, 1730, 2030,
+  2354, 2702, 3074, 3470, 3890, 4334, 4802, 5294, 5810），并同步把 `NSPH` 从
+  17 项扩到 32 项、更新文档注释与非法值提示。
+- `NSPH` 作为“档位索引”使用（`RKS::new` 里 `NSPH[lsph]`），新增档位 17–31，
+  原有 0–16 语义不变。
+- 备注（未处理，属既有未完成重构）：`GridOptions` 字段已改名为 `lsph`，但
+  `cli/mod.rs`、`cli/service/qmcal.rs` 仍写 `nsph`，`cargo check` 报 3 处字段名
+  不匹配；且 `--angular` 默认值 590 被直接当作档位索引传给 `NSPH[..]`。
+
