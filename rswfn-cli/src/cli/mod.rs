@@ -310,13 +310,16 @@ enum OrderCmds {
 
 #[derive(Subcommand, Debug)]
 enum MolepropCmds {
-    /// 芳香性分析（基于π键级，PISD 方法）
+    /// 芳香性分析（基于 π 键级标准差，PISD 方法）
     Aromacity {
         /// 波函数文件路径
         filepath: PathBuf,
         /// 环原子列表（序号从1开始，如 "1-6" 或 "1,2,3,4,5,6"），可重复指定；未指定时自动检测分子中的环
         #[arg(long = "ring")]
         rings: Vec<String>,
+        /// π 轨道改造方法: pocv | mocv
+        #[arg(long, default_value = "pocv", value_parser = ["pocv", "mocv"])]
+        method: String,
     },
     /// π 电子能量分解（POCV/MOCV）
     ///
@@ -485,9 +488,10 @@ enum QmcalCmds {
     },
     /// 冻结 σ 背景下的 π 电子 Kohn-Sham 自洽场（MOCV），计算定域/离域 π 能量
     ///
-    /// 只让 π 电子在 π 约化基中自洽（σ 背景冻结）。默认同时计算全离域
-    /// （所有原子允许 π 相互作用）与全定域（原子间无 π 耦合）两种状态的能量；
-    /// 可用 --atoms / --localized-atoms 指定部分原子的相互作用。
+    /// 只让 π 电子在 π 约化基中自洽（σ 背景冻结）。定域参考采用 AO6
+    /// （非正交原子块）；同时计算全离域与全定域两种状态的能量。
+    /// 可用 --blocks 指定多个离域块（块内离域、块间 Fock 耦合关闭），
+    /// 或 --atoms / --localized-atoms 指定部分原子的相互作用。
     PiKs {
         /// 波函数文件路径（需含基组与轨道系数）
         filepath: PathBuf,
@@ -501,6 +505,10 @@ enum QmcalCmds {
         /// 指定定域的原子列表（1 基，如 "1-6"）；其余原子保持离域。与 --atoms 二选一
         #[arg(long = "localized-atoms", conflicts_with = "atoms")]
         localized_atoms: Option<String>,
+        /// 多块约束，形如 "1-2:2;3-4:2;5-6:2"（分号分隔块，原子 1 基，`:` 后为可选总电子数）；
+        /// 未列出的原子自动各自成块。与 --atoms / --localized-atoms 互斥
+        #[arg(long = "blocks", conflicts_with_all = ["atoms", "localized_atoms"])]
+        blocks: Option<String>,
         /// 径向格点数
         #[arg(long = "radial", default_value = "100")]
         radial: usize,
@@ -517,7 +525,7 @@ enum QmcalCmds {
         #[arg(long = "conv", default_value = "1e-8")]
         conv: f64,
         /// 最大 SCF 迭代次数
-        #[arg(long = "maxiter", default_value = "60")]
+        #[arg(long = "maxiter", default_value = "200")]
         maxiter: usize,
     },
     /// DHMO 计算（读入 `.dmi` 局部坐标系数据，输出 `.dmo`）
@@ -789,7 +797,7 @@ fn run_bondprop(cmd: &BondpropCmds) -> Result<Report, String> {
 
 fn run_moleprop(cmd: &MolepropCmds) -> Result<Report, String> {
     match cmd {
-        MolepropCmds::Aromacity { filepath, rings } => moleprop::aromacity(&service::load_mole(filepath)?, rings),
+        MolepropCmds::Aromacity { filepath, rings, method } => moleprop::aromacity(&service::load_mole(filepath)?, rings, method),
         MolepropCmds::PiEnergy { filepath, method, func } => moleprop::pi_energy(&service::load_mole(filepath)?, method, func.as_deref()),
     }
 }
@@ -913,6 +921,7 @@ fn run_qmcal(cmd: &QmcalCmds) -> Result<Report, String> {
             func,
             atoms,
             localized_atoms,
+            blocks,
             radial,
             angular,
             screen,
@@ -928,7 +937,7 @@ fn run_qmcal(cmd: &QmcalCmds) -> Result<Report, String> {
                 nrad: *radial,
                 lsph: *angular,
             };
-            qmcal::pi_ks(filepath, func.as_deref(), atoms.as_deref(), localized_atoms.as_deref(), &opts)
+            qmcal::pi_ks(filepath, func.as_deref(), atoms.as_deref(), localized_atoms.as_deref(), blocks.as_deref(), &opts)
         }
         QmcalCmds::Dhmo { input, output } => qmcal::dhmo(input, output.as_deref()),
         QmcalCmds::ListBasis => qmcal::basis_list(),

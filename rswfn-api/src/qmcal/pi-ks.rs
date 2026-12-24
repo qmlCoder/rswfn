@@ -16,10 +16,14 @@
 //! 4. 允许非整数占据（π 电子数来自 MOCV 投影，一般不是整数）；
 //! 5. 约束方式：
 //!    - [`PiConstraint::Free`]：所有原子的 π 电子在 π 子空间内自由离域，得到 `E(π_MO)`；
-//!    - [`PiConstraint::Atomic`]：不同原子的 π AO 之间去掉耦合（在 Löwdin 正交
-//!      π AO 基下做原子块截断），并保持各原子的 MOCV π 布居，得到 `E(π_AO)`；
+//!    - [`PiConstraint::Atomic`]：不同原子的 π AO 之间去掉耦合，并保持各原子的
+//!      MOCV π 布居，得到 `E(π_AO)`；
 //!    - [`PiConstraint::Selective`]：按原子指定是否允许与其他原子相互作用；
-//!      `true` 的原子之间允许 π 电子离域（离域型），`false` 的原子定域（定域型）。
+//!    - [`PiConstraint::Blocks`]：多块约束，块内原子共享离域子空间、块间 Fock 耦合关闭，
+//!      未列出的原子自动各自成块；每块可带显式电子数。
+//!
+//! 6. 定域参考采用 AO6（非正交原子块）：每个块在原始 π AO 子空间内用块重叠
+//!    `S_b` 解广义本征问题 `F_b C_b = S_b C_b ε`，块间 Fock 耦合关闭，块间 AO 不必正交。
 //!
 //! 离域能定义为 `E(π_MO) − E(π_AO)`（离域稳定化时通常为负）。
 //!
@@ -41,11 +45,32 @@ use crate::qmcal::lks::LKS;
 use crate::rsint::{self, Engine, RsInt};
 use crate::rsxcs::{RsXcs, XcFunc};
 
-/// π 电子自洽场的约束方式
+/// 一个 π 离域块
 ///
-/// 约束按原子给定：`true` 表示该原子的 π 电子可与其他原子相互作用（离域型），
-/// `false` 表示该原子的 π 电子定域在自身原子上（定域型，不与其他原子发生 π 耦合）。
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// 块内原子共享一个离域子空间；块间 Fock 耦合关闭；未在 `Blocks` 中列出的
+/// 原子自动各自成为单原子块。
+#[derive(Clone, Debug, PartialEq)]
+pub struct PiBlock {
+    /// 块内原子索引（0 基）
+    pub atoms: Vec<usize>,
+    /// 显式块电子数（α+β 总数）；`None` 时使用块内各原子的 MOCV π 布居之和
+    pub electrons: Option<f64>,
+}
+
+impl PiBlock {
+    /// 用原子列表创建块（电子数由 MOCV π 布居决定）
+    pub fn new(atoms: Vec<usize>) -> Self {
+        Self { atoms, electrons: None }
+    }
+
+    /// 用原子列表与显式总电子数创建块
+    pub fn with_electrons(atoms: Vec<usize>, electrons: f64) -> Self {
+        Self { atoms, electrons: Some(electrons) }
+    }
+}
+
+/// π 电子自洽场的约束方式
+#[derive(Clone, Debug, PartialEq)]
 pub enum PiConstraint {
     /// 不约束：所有原子的 π 电子都可在 π 子空间内自由离域（`E(π_MO)`）
     Free,
@@ -54,6 +79,9 @@ pub enum PiConstraint {
     /// 按原子指定：`interact[atm] == true` 的原子之间允许 π 电子离域，
     /// 其余原子定域；向量长度应等于分子原子数
     Selective(Vec<bool>),
+    /// 多块约束：每个块内原子共享离域子空间，块间 Fock 耦合关闭；
+    /// 未列出的原子自动各自成块
+    Blocks(Vec<PiBlock>),
 }
 
 impl std::fmt::Display for PiConstraint {
@@ -65,6 +93,7 @@ impl std::fmt::Display for PiConstraint {
                 let on = interact.iter().filter(|&&on| on).count();
                 write!(f, "Selective({on}/{})", interact.len())
             }
+            Self::Blocks(blocks) => write!(f, "Blocks({})", blocks.len()),
         }
     }
 }
@@ -117,7 +146,7 @@ impl<'m> PiKs<'m> {
             func,
             nrad,
             lsph,
-            max_iter: 60,
+            max_iter: 200,
             tol: 1.0e-8,
             screen: 1.0e-11,
             max_mem: 8 * 1024 * 1024 * 1024,
@@ -144,13 +173,15 @@ impl<'m> PiKs<'m> {
         if interact.len() != natm {
             return Err(format!("原子相互作用开关长度({})与分子原子数({})不一致", interact.len(), natm));
         }
+        let constraint = PiConstraint::from_interact(interact);
+        self.validate_constraint(&constraint)?;
         let setup = build_setup(self.mole, self.func, self.nrad, self.lsph, self.screen, self.max_mem)?;
         let rsfun = RsXcs::with_func(self.func);
         // 静态一致性：E_emb[D_π^MO] 应等于现有 pi_mocv() 的 E_π + E_πσ
         let e_pi_mocv = setup.eval(&setup.dmat_a_init, &setup.dmat_b_init, &rsfun).e_emb;
 
-        let mo = setup.run_scf(PiConstraint::from_interact(interact), self.max_iter, self.tol);
-        let ao = setup.run_scf(PiConstraint::Atomic, self.max_iter, self.tol);
+        let mo = setup.run_scf(constraint, self.max_iter, self.tol)?;
+        let ao = setup.run_scf(PiConstraint::Atomic, self.max_iter, self.tol)?;
         let e_pi_mo = mo.e_emb;
         let e_pi_ao = ao.e_emb;
         Ok(PiDelocResult {
@@ -169,20 +200,79 @@ impl<'m> PiKs<'m> {
         })
     }
 
+    /// 多块约束计算：同时给出全离域参考 `E(π_MO)`、全定域参考 `E(π_AO)` 与
+    /// 多块约束态 `E(blocks)`
+    pub fn run_blocks(&self, blocks: Vec<PiBlock>) -> Result<PiBlocksResult, String> {
+        let constraint = PiConstraint::Blocks(blocks);
+        self.validate_constraint(&constraint)?;
+        let setup = build_setup(self.mole, self.func, self.nrad, self.lsph, self.screen, self.max_mem)?;
+        let rsfun = RsXcs::with_func(self.func);
+        let e_pi_mocv = setup.eval(&setup.dmat_a_init, &setup.dmat_b_init, &rsfun).e_emb;
+
+        let mo = setup.run_scf(PiConstraint::Free, self.max_iter, self.tol)?;
+        let ao = setup.run_scf(PiConstraint::Atomic, self.max_iter, self.tol)?;
+        let blk = setup.run_scf(constraint, self.max_iter, self.tol)?;
+        let e_pi_mo = mo.e_emb;
+        let e_pi_ao = ao.e_emb;
+        let e_blocks = blk.e_emb;
+        Ok(PiBlocksResult {
+            e_pi_mocv,
+            e_pi_mo,
+            e_pi_ao,
+            e_blocks,
+            e_blocks_minus_mo: e_blocks - e_pi_mo,
+            e_blocks_minus_ao: e_blocks - e_pi_ao,
+            npi: setup.lks.npi,
+            npi_elec: setup.npi_elec_a + setup.npi_elec_b,
+            npi_elec_a: setup.npi_elec_a,
+            npi_elec_b: setup.npi_elec_b,
+            is_open: setup.is_open,
+            pi_atos: setup.lks.pi_atos.clone(),
+            mo,
+            ao,
+            blocks: blk,
+        })
+    }
+
     /// 只跑一种约束下的嵌入 π-SCF
     pub fn run_constraint(&self, constraint: PiConstraint) -> Result<PiKsResult, String> {
         self.validate_constraint(&constraint)?;
         let setup = build_setup(self.mole, self.func, self.nrad, self.lsph, self.screen, self.max_mem)?;
-        Ok(setup.run_scf(constraint, self.max_iter, self.tol))
+        setup.run_scf(constraint, self.max_iter, self.tol)
     }
 
-    /// 校验按原子指定的约束向量长度
+    /// 校验按原子/块指定的约束
     fn validate_constraint(&self, constraint: &PiConstraint) -> Result<(), String> {
-        if let PiConstraint::Selective(interact) = constraint {
-            let natm = self.mole.atoms.len();
-            if interact.len() != natm {
-                return Err(format!("原子相互作用开关长度({})与分子原子数({})不一致", interact.len(), natm));
+        let natm = self.mole.atoms.len();
+        match constraint {
+            PiConstraint::Selective(interact) => {
+                if interact.len() != natm {
+                    return Err(format!("原子相互作用开关长度({})与分子原子数({})不一致", interact.len(), natm));
+                }
             }
+            PiConstraint::Blocks(blocks) => {
+                let mut seen = vec![false; natm];
+                for (bi, blk) in blocks.iter().enumerate() {
+                    if blk.atoms.is_empty() {
+                        return Err(format!("第 {} 个 π 块没有原子", bi + 1));
+                    }
+                    for &atm in &blk.atoms {
+                        if atm >= natm {
+                            return Err(format!("π 块 {} 的原子索引 {atm} 越界（分子共有 {natm} 个原子）", bi + 1));
+                        }
+                        if seen[atm] {
+                            return Err(format!("原子 {} 在多个 π 块中重复出现", atm + 1));
+                        }
+                        seen[atm] = true;
+                    }
+                    if let Some(e) = blk.electrons {
+                        if !e.is_finite() || e < 0.0 {
+                            return Err(format!("π 块 {} 的电子数无效: {e}", bi + 1));
+                        }
+                    }
+                }
+            }
+            _ => {}
         }
         Ok(())
     }
@@ -190,7 +280,7 @@ impl<'m> PiKs<'m> {
 
 /// 单次嵌入 π-SCF 的结果（α/β 两套系数、密度与轨道能）
 pub struct PiKsResult {
-    /// 约束方式（`Free` / `Atomic` / `Selective`）
+    /// 约束方式（`Free` / `Atomic` / `Selective` / `Blocks`）
     pub constraint: PiConstraint,
     /// 是否收敛
     pub converged: bool,
@@ -272,6 +362,54 @@ pub struct PiDelocResult {
     pub ao: PiKsResult,
 }
 
+/// 多块约束的计算结果
+pub struct PiBlocksResult {
+    /// 静态 `E_emb[D_π^MO]`
+    pub e_pi_mocv: f64,
+    /// 离域参考 `E(π_MO)`
+    pub e_pi_mo: f64,
+    /// 全定域参考 `E(π_AO)`
+    pub e_pi_ao: f64,
+    /// 多块约束态 `E(blocks)`
+    pub e_blocks: f64,
+    /// `E(blocks) − E(π_MO)`（通常用于 Kekulé − MO 比较）
+    pub e_blocks_minus_mo: f64,
+    /// `E(blocks) − E(π_AO)`
+    pub e_blocks_minus_ao: f64,
+    /// π 约化基大小
+    pub npi: usize,
+    /// 总 π 电子数（α + β）
+    pub npi_elec: f64,
+    /// α π 电子数
+    pub npi_elec_a: f64,
+    /// β π 电子数
+    pub npi_elec_b: f64,
+    /// 输入波函数是否为开壳层
+    pub is_open: bool,
+    /// π 原子轨道索引（完整笛卡尔基）
+    pub pi_atos: Vec<usize>,
+    /// 离域 π-SCF 详细结果
+    pub mo: PiKsResult,
+    /// 全定域 π-SCF 详细结果
+    pub ao: PiKsResult,
+    /// 多块约束 π-SCF 详细结果
+    pub blocks: PiKsResult,
+}
+
+/// 解析后的单个离域块（π 基下标 + α/β 电子数）
+struct BlockSpec {
+    atoms: Vec<usize>,
+    aoids: Vec<usize>,
+    elec_a: f64,
+    elec_b: f64,
+}
+
+/// 解析后的块划分
+struct ResolvedBlocks {
+    blocks: Vec<BlockSpec>,
+    block_of_pi: Vec<usize>,
+}
+
 /// MOCV 拆分后的 α/β 密度矩阵（完整 raw 基）
 struct MocvSpinDmats {
     is_open: bool,
@@ -293,8 +431,6 @@ struct PiSetup<'m> {
     v_j_sig: Array2<f64>,
     v_k_sig_a: Array2<f64>,
     v_k_sig_b: Array2<f64>,
-    xmat: Array2<f64>,
-    s_half: Array2<f64>,
     rho_sig_a: Vec<f64>,
     rho_sig_b: Vec<f64>,
     grad_sig_a: Vec<[f64; 3]>,
@@ -392,89 +528,177 @@ impl<'m> PiSetup<'m> {
         }
     }
 
-    /// 约束方式转换为逐原子的相互作用开关（长度 = 分子原子数）
-    fn interact_mask(&self, constraint: &PiConstraint) -> Vec<bool> {
+    /// 每个原子对应的 π 基下标列表
+    fn pi_aoids_by_atm(&self) -> Vec<Vec<usize>> {
         let natm = self.mole.atoms.len();
-        match constraint {
-            PiConstraint::Free => vec![true; natm],
-            PiConstraint::Atomic => vec![false; natm],
-            PiConstraint::Selective(interact) => interact.clone(),
+        let mut out = vec![Vec::new(); natm];
+        for (k, &atm) in self.atm_of_pi.iter().enumerate() {
+            out[atm].push(k);
         }
+        out
     }
 
-    /// 在正交 π AO 基下屏蔽不允许的原子间 Fock 块
-    ///
-    /// 不同原子 i、j 之间的块只有在两侧原子都允许与其他原子相互作用时才保留，
-    /// 否则置零；同原子块始终保留。
-    fn mask_atomic(&self, f_ortho: &mut Array2<f64>, interact: &[bool]) {
+    /// 把约束解析为块划分（每个块包含 π 基下标与 α/β 电子数）
+    fn resolve_blocks(&self, constraint: &PiConstraint) -> Result<ResolvedBlocks, String> {
+        let natm = self.mole.atoms.len();
         let npi = self.lks.npi;
-        for i in 0..npi {
-            let ai = self.atm_of_pi[i];
-            for j in 0..npi {
-                let aj = self.atm_of_pi[j];
-                if ai != aj && !(interact[ai] && interact[aj]) {
-                    f_ortho[(i, j)] = 0.0;
+        let by_atm = self.pi_aoids_by_atm();
+        // (原子列表, 显式总电子数, 是否用全局 π 电子数)
+        let mut raw: Vec<(Vec<usize>, Option<f64>, bool)> = Vec::new();
+        match constraint {
+            PiConstraint::Free => {
+                raw.push(((0..natm).collect(), None, true));
+            }
+            PiConstraint::Atomic => {
+                for atm in 0..natm {
+                    raw.push((vec![atm], None, false));
+                }
+            }
+            PiConstraint::Selective(interact) => {
+                if interact.len() != natm {
+                    return Err(format!("原子相互作用开关长度({})与分子原子数({})不一致", interact.len(), natm));
+                }
+                let on: Vec<usize> = (0..natm).filter(|&a| interact[a]).collect();
+                if on.len() == natm {
+                    raw.push(((0..natm).collect(), None, true));
+                } else {
+                    if !on.is_empty() {
+                        raw.push((on, None, false));
+                    }
+                    for atm in 0..natm {
+                        if !interact[atm] {
+                            raw.push((vec![atm], None, false));
+                        }
+                    }
+                }
+            }
+            PiConstraint::Blocks(blocks) => {
+                let mut seen = vec![false; natm];
+                for (bi, blk) in blocks.iter().enumerate() {
+                    if blk.atoms.is_empty() {
+                        return Err(format!("第 {} 个 π 块没有原子", bi + 1));
+                    }
+                    for &atm in &blk.atoms {
+                        if atm >= natm {
+                            return Err(format!("π 块 {} 的原子索引 {atm} 越界（分子共有 {natm} 个原子）", bi + 1));
+                        }
+                        if seen[atm] {
+                            return Err(format!("原子 {} 在多个 π 块中重复出现", atm + 1));
+                        }
+                        seen[atm] = true;
+                    }
+                    if let Some(e) = blk.electrons {
+                        if !e.is_finite() || e < 0.0 {
+                            return Err(format!("π 块 {} 的电子数无效: {e}", bi + 1));
+                        }
+                    }
+                    let mut atoms = blk.atoms.clone();
+                    atoms.sort_unstable();
+                    raw.push((atoms, blk.electrons, false));
+                }
+                for atm in 0..natm {
+                    if !seen[atm] {
+                        raw.push((vec![atm], None, false));
+                    }
+                }
+            }
+        }
+
+        let mut specs: Vec<BlockSpec> = Vec::new();
+        let mut block_of_pi = vec![usize::MAX; npi];
+        let mut any_explicit = false;
+        let mut assigned_total = 0.0;
+        for (bi, (atoms, explicit, force_global)) in raw.into_iter().enumerate() {
+            let mut aoids: Vec<usize> = Vec::new();
+            for &atm in &atoms {
+                aoids.extend_from_slice(&by_atm[atm]);
+            }
+            aoids.sort_unstable();
+            let default_a: f64 = atoms.iter().map(|&a| self.p_atom_a[a]).sum();
+            let default_b: f64 = atoms.iter().map(|&a| self.p_atom_b[a]).sum();
+            let (ea, eb) = if force_global {
+                (self.npi_elec_a, self.npi_elec_b)
+            } else if let Some(e) = explicit {
+                any_explicit = true;
+                let def_tot = default_a + default_b;
+                if def_tot > 1.0e-12 {
+                    (e * default_a / def_tot, e * default_b / def_tot)
+                } else {
+                    let tot = self.npi_elec_a + self.npi_elec_b;
+                    if tot > 1.0e-12 { (e * self.npi_elec_a / tot, e * self.npi_elec_b / tot) } else { (0.5 * e, 0.5 * e) }
+                }
+            } else {
+                (default_a, default_b)
+            };
+            assigned_total += ea + eb;
+            for &i in &aoids {
+                if block_of_pi[i] != usize::MAX {
+                    return Err("π 块划分出现重叠的 π 原子轨道".to_string());
+                }
+                block_of_pi[i] = bi;
+            }
+            specs.push(BlockSpec { atoms, aoids, elec_a: ea, elec_b: eb });
+        }
+        if any_explicit {
+            let total = self.npi_elec_a + self.npi_elec_b;
+            if (assigned_total - total).abs() > 1.0e-3 {
+                return Err(format!("显式块电子总数({assigned_total:.6})与 MOCV π 电子总数({total:.6})不一致"));
+            }
+        }
+        if block_of_pi.iter().any(|&b| b == usize::MAX) {
+            return Err("π 块划分未覆盖全部 π 原子轨道".to_string());
+        }
+        Ok(ResolvedBlocks { blocks: specs, block_of_pi })
+    }
+
+    /// 按块屏蔽矩阵：不同块之间的元素置零，同块元素保留
+    fn mask_blocks(&self, mat: &mut Array2<f64>, block_of_pi: &[usize]) {
+        let n = mat.nrows();
+        for i in 0..n {
+            let bi = block_of_pi[i];
+            for j in 0..n {
+                if block_of_pi[j] != bi {
+                    mat[(i, j)] = 0.0;
                 }
             }
         }
     }
 
-    /// 施加约束后的有效 Fock（非正交 π AO 基）
-    fn effective_fock(&self, f_pi: &Array2<f64>, interact: &[bool]) -> Array2<f64> {
-        if interact.iter().all(|&on| on) {
+    /// 施加约束后的有效 Fock（非正交 π AO 基，AO6）：按块屏蔽块间元素
+    fn effective_fock(&self, f_pi: &Array2<f64>, block_of_pi: &[usize]) -> Array2<f64> {
+        if block_of_pi.iter().all(|&b| b == block_of_pi[0]) {
             return f_pi.clone();
         }
-        let mut f_ortho = self.xmat.dot(f_pi).dot(&self.xmat);
-        self.mask_atomic(&mut f_ortho, interact);
-        self.s_half.dot(&f_ortho).dot(&self.s_half)
+        let mut f_eff = f_pi.clone();
+        self.mask_blocks(&mut f_eff, block_of_pi);
+        f_eff
     }
 
     /// 由单个自旋通道的 Fock 矩阵对角化得到系数、密度、占据数与轨道能
     ///
-    /// `interact` 为逐原子的相互作用开关：`true` 的原子共同构成可离域子空间；
-    /// `false` 的原子各自定域，按 MOCV 原子 π 布居 `p_atom[atm]` 填充。
-    /// 全 `true` 时退化为整块对角化（自由离域）。
-    fn diagonalize(&self, f_pi: &Array2<f64>, interact: &[bool], npi_elec: f64, p_atom: &[f64]) -> (Array2<f64>, Array2<f64>, Vec<f64>, Vec<f64>) {
+    /// AO6：逐块在原始 π AO 子空间内解广义本征问题 `F_b C_b = S_b C_b ε`（块内用块重叠 `S_b`）。
+    fn diagonalize(&self, f_pi: &Array2<f64>, resolved: &ResolvedBlocks, spin: usize) -> (Array2<f64>, Array2<f64>, Vec<f64>, Vec<f64>) {
         let npi = self.lks.npi;
-        let mut f_ortho = self.xmat.dot(f_pi).dot(&self.xmat);
-        self.mask_atomic(&mut f_ortho, interact);
-
-        let mut cmat_ortho = Array2::<f64>::zeros((npi, npi));
+        let mut cmat = Array2::<f64>::zeros((npi, npi));
         let mut occs = vec![0.0; npi];
         let mut engs = vec![0.0; npi];
         let mut col = 0usize;
-        let natm = self.mole.atoms.len();
-        let all_deloc = interact.iter().all(|&on| on);
-        let localized_elec: f64 = (0..natm).filter(|&atm| !interact[atm]).map(|atm| p_atom[atm]).sum();
-        let mut deloc_done = false;
-        for atm in 0..natm {
-            let deloc = interact[atm];
-            if deloc && deloc_done {
-                continue;
-            }
-            let (idx, nele): (Vec<usize>, f64) = if deloc {
-                deloc_done = true;
-                let idx = (0..npi).filter(|&k| interact[self.atm_of_pi[k]]).collect();
-                let nele = if all_deloc { npi_elec } else { (npi_elec - localized_elec).max(0.0) };
-                (idx, nele)
-            } else {
-                ((0..npi).filter(|&k| self.atm_of_pi[k] == atm).collect(), p_atom[atm])
-            };
+        for blk in &resolved.blocks {
+            let idx = &blk.aoids;
             let m = idx.len();
             if m == 0 {
                 continue;
             }
-            let mut fb = Array2::<f64>::zeros((m, m));
-            for (a, &i) in idx.iter().enumerate() {
-                for (b, &j) in idx.iter().enumerate() {
-                    fb[(a, b)] = f_ortho[(i, j)];
-                }
-            }
-            let (vals, vecs) = maths::eigh(&fb);
+            let nele = if spin == 0 { blk.elec_a } else { blk.elec_b };
+            let fb = submat(f_pi, idx);
+            let sb = submat(&self.smat, idx);
+            let xb = maths::matrix_nhalf(&sb);
+            let (vals, vecs) = maths::eigh(&xb.dot(&fb).dot(&xb));
+            let cb = xb.dot(&vecs);
             let occ = fill_occs(nele, m, 1.0);
             for (a, &i) in idx.iter().enumerate() {
                 for k in 0..m {
-                    cmat_ortho[(i, col + k)] = vecs[(a, k)];
+                    cmat[(i, col + k)] = cb[(a, k)];
                 }
             }
             for k in 0..m {
@@ -483,20 +707,22 @@ impl<'m> PiSetup<'m> {
             }
             col += m;
         }
-        let cmat = self.xmat.dot(&cmat_ortho);
         let dmat = maths::calc_dmat(&cmat, &occs);
         (cmat, dmat, occs, engs)
     }
 
     /// 执行嵌入 π-SCF
-    fn run_scf(&self, constraint: PiConstraint, max_iter: usize, tol: f64) -> PiKsResult {
-        let interact = self.interact_mask(&constraint);
+    fn run_scf(&self, constraint: PiConstraint, max_iter: usize, tol: f64) -> Result<PiKsResult, String> {
+        let resolved = self.resolve_blocks(&constraint)?;
         let npi = self.lks.npi;
-        let mut dmat_a = self.dmat_a_init.clone();
-        let mut dmat_b = self.dmat_b_init.clone();
+        // AO6 约束下密度只落在各自块内：初猜投影到块内（Free 只有一个块，等同不投影）
+        let mut dmat_a = project_density_to_blocks(&self.dmat_a_init, &resolved.block_of_pi);
+        let mut dmat_b = project_density_to_blocks(&self.dmat_b_init, &resolved.block_of_pi);
         let rsfun = RsXcs::with_func(self.func);
         let mut diis_a = Diis::new(8);
         let mut diis_b = Diis::new(8);
+        let use_diis = matches!(constraint, PiConstraint::Free | PiConstraint::Atomic);
+        let damping_new = 0.4;
         let mut ele_eng = f64::INFINITY;
         let mut delta_eng = f64::INFINITY;
         let mut converged = false;
@@ -525,8 +751,9 @@ impl<'m> PiSetup<'m> {
             e_xc_tot = ev.e_xc_tot;
             log::info!("π-KS 迭代 {i:>3} ({constraint}): E(π) = {:>18.10}  ΔE = {:.2e}  E_xc = {:>16.8}", eng, delta_eng, e_xc_tot);
             if delta_eng < tol {
-                let (ca, da, oa, ea) = self.diagonalize(&ev.f_a, &interact, self.npi_elec_a, &self.p_atom_a);
-                let (cb, db, ob, eb) = self.diagonalize(&ev.f_b, &interact, self.npi_elec_b, &self.p_atom_b);
+                let (ca, da, oa, ea) = self.diagonalize(&ev.f_a, &resolved, 0);
+                let (cb, db, ob, eb) = self.diagonalize(&ev.f_b, &resolved, 1);
+                let ev_final = self.eval(&da, &db, &rsfun);
                 cmat_a = ca;
                 dmat_a = da;
                 occs_a = oa;
@@ -535,40 +762,59 @@ impl<'m> PiSetup<'m> {
                 dmat_b = db;
                 occs_b = ob;
                 obt_engs_b = eb;
+                ele_eng = ev_final.e_emb;
+                e_core = ev_final.e_core;
+                e_j = ev_final.e_j;
+                e_k = ev_final.e_k;
+                e_xc_tot = ev_final.e_xc_tot;
                 converged = true;
                 break;
             }
 
-            let f_eff_a = self.effective_fock(&ev.f_a, &interact);
-            let f_eff_b = self.effective_fock(&ev.f_b, &interact);
-            let err_a = Diis::commutator(&f_eff_a, &dmat_a, &self.smat);
-            let err_b = Diis::commutator(&f_eff_b, &dmat_b, &self.smat);
-            let ext_a = diis_a.extrapolate(&f_eff_a, &err_a);
-            let ext_b = diis_b.extrapolate(&f_eff_b, &err_b);
-            let fock_a = ext_a.as_ref().unwrap_or(&f_eff_a);
-            let fock_b = ext_b.as_ref().unwrap_or(&f_eff_b);
-            let (ca, da_step, oa, ea) = self.diagonalize(fock_a, &interact, self.npi_elec_a, &self.p_atom_a);
-            let (cb, db_step, ob, eb) = self.diagonalize(fock_b, &interact, self.npi_elec_b, &self.p_atom_b);
-            cmat_a = ca;
-            occs_a = oa;
-            obt_engs_a = ea;
-            cmat_b = cb;
-            occs_b = ob;
-            obt_engs_b = eb;
-            if ext_a.is_some() {
-                dmat_a = da_step;
+            if use_diis {
+                let f_eff_a = self.effective_fock(&ev.f_a, &resolved.block_of_pi);
+                let f_eff_b = self.effective_fock(&ev.f_b, &resolved.block_of_pi);
+                let err_a = Diis::commutator(&f_eff_a, &dmat_a, &self.smat);
+                let err_b = Diis::commutator(&f_eff_b, &dmat_b, &self.smat);
+                let ext_a = diis_a.extrapolate(&f_eff_a, &err_a);
+                let ext_b = diis_b.extrapolate(&f_eff_b, &err_b);
+                let fock_a = ext_a.as_ref().unwrap_or(&f_eff_a);
+                let fock_b = ext_b.as_ref().unwrap_or(&f_eff_b);
+                let (ca, da_step, oa, ea) = self.diagonalize(fock_a, &resolved, 0);
+                let (cb, db_step, ob, eb) = self.diagonalize(fock_b, &resolved, 1);
+                cmat_a = ca;
+                occs_a = oa;
+                obt_engs_a = ea;
+                cmat_b = cb;
+                occs_b = ob;
+                obt_engs_b = eb;
+                if ext_a.is_some() {
+                    dmat_a = da_step;
+                } else {
+                    dmat_a = &dmat_a * 0.5 + &da_step * 0.5;
+                }
+                if ext_b.is_some() {
+                    dmat_b = db_step;
+                } else {
+                    dmat_b = &dmat_b * 0.5 + &db_step * 0.5;
+                }
             } else {
-                dmat_a = &dmat_a * 0.5 + &da_step * 0.5;
-            }
-            if ext_b.is_some() {
-                dmat_b = db_step;
-            } else {
-                dmat_b = &dmat_b * 0.5 + &db_step * 0.5;
+                // 多块/选择性约束：阻尼混合（新密度权重 0.4，总默认迭代 200 次）
+                let (ca, da_step, oa, ea) = self.diagonalize(&ev.f_a, &resolved, 0);
+                let (cb, db_step, ob, eb) = self.diagonalize(&ev.f_b, &resolved, 1);
+                cmat_a = ca;
+                occs_a = oa;
+                obt_engs_a = ea;
+                cmat_b = cb;
+                occs_b = ob;
+                obt_engs_b = eb;
+                dmat_a = &dmat_a * (1.0 - damping_new) + &da_step * damping_new;
+                dmat_b = &dmat_b * (1.0 - damping_new) + &db_step * damping_new;
             }
         }
         let time_scf = t0.elapsed();
         let dmat_tot = dmat_a.clone() + &dmat_b;
-        PiKsResult {
+        Ok(PiKsResult {
             constraint,
             converged,
             niter,
@@ -595,8 +841,35 @@ impl<'m> PiSetup<'m> {
             dmat_tot,
             pi_atos: self.lks.pi_atos.clone(),
             time_scf,
+        })
+    }
+}
+
+/// 从方阵中抽取指定行/列的块子矩阵
+fn submat(mat: &Array2<f64>, idx: &[usize]) -> Array2<f64> {
+    let m = idx.len();
+    let mut out = Array2::<f64>::zeros((m, m));
+    for (a, &i) in idx.iter().enumerate() {
+        for (b, &j) in idx.iter().enumerate() {
+            out[(a, b)] = mat[(i, j)];
         }
     }
+    out
+}
+
+/// 把 π 密度投影到块内（块间元素置零）
+fn project_density_to_blocks(d: &Array2<f64>, block_of_pi: &[usize]) -> Array2<f64> {
+    let n = d.nrows();
+    let mut out = Array2::<f64>::zeros((n, n));
+    for i in 0..n {
+        let bi = block_of_pi[i];
+        for j in 0..n {
+            if block_of_pi[j] == bi {
+                out[(i, j)] = d[(i, j)];
+            }
+        }
+    }
+    out
 }
 
 /// 构造嵌入 π-KS 所需的全部共享数据
@@ -683,7 +956,6 @@ fn build_setup<'m>(mole: &'m Mole, func: XcFunc, nrad: usize, lsph: usize, scree
         log::warn!("π-KS: MOCV π 密度与局部 π 基投影的最大偏差 = {res:.3e}");
     }
 
-    let xmat = maths::matrix_nhalf(&smat);
     let exact_x = func.exact_x();
 
     Ok(PiSetup {
@@ -697,8 +969,6 @@ fn build_setup<'m>(mole: &'m Mole, func: XcFunc, nrad: usize, lsph: usize, scree
         v_j_sig,
         v_k_sig_a,
         v_k_sig_b,
-        xmat,
-        s_half,
         rho_sig_a: rho_sig.rho_a,
         rho_sig_b: rho_sig.rho_b,
         grad_sig_a: rho_sig.grad_a,

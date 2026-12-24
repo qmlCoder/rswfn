@@ -132,8 +132,9 @@ rswfn bondprop energy 1 2 C6H6_hf.fch --func hf
 # σ/π/δ/φ bond-energy components
 rswfn bondprop energy 1 2 C6H6.out --decom
 
-# Aromaticity (PISD)
+# Aromaticity (PISD): π bond order standard deviation, POCV (default) or MOCV
 rswfn moleprop aromacity C6H6.fch
+rswfn moleprop aromacity C6H6.fch --method mocv
 
 # π electron energy decomposition (POCV, or --method mocv)
 rswfn moleprop pi-energy C6H6.out
@@ -157,12 +158,14 @@ rswfn qmcal dft -i C6H6.fch -o C6H6_b3lyp.fch
 # Pick another exchange-correlation functional
 rswfn qmcal dft -i C6H6.fch --func pbe0 -o C6H6_pbe0.fch
 
-# π-KS (frozen-σ background): localized vs delocalized π energies
+# π-KS (frozen-σ background): localized (AO6) vs delocalized π energies
 rswfn qmcal pi-ks C6H6.out
+# Kekulé-like multi-block constraint: three 2-electron π pairs
+rswfn qmcal pi-ks C6H6.fch --blocks "1-2:2;3-4:2;5-6:2"
+# ... same blocks with MOCV-derived block electron counts (omit ":2")
+rswfn qmcal pi-ks C6H6.fch --blocks "1-2;3-4;5-6"
 # ... only atoms 1-6 may interact (delocalized), the rest stay localized
 rswfn qmcal pi-ks C6H6.out --atoms 1-6
-# ... or keep atoms 1-2 localized and let the rest interact
-rswfn qmcal pi-ks C6H6.out --localized-atoms 1-2
 
 # DHMO (simple Hückel) from a .dmi local-coordinate file
 rswfn qmcal dhmo -i C6H6.dmi -o C6H6.dmo

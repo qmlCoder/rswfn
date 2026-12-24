@@ -7,6 +7,7 @@ use crate::cli::report::{Column, Field, Report, Table};
 use rswfn_api::base::Mole;
 use rswfn_api::qmcal;
 use rswfn_api::qmcal::guess::Guess;
+use rswfn_api::qmcal::pi_ks::{PiBlock, PiConstraint, PiKsResult};
 use rswfn_api::reader::{FchReader, LogReader};
 use rswfn_api::rsxcs::{self, XcFunc, supported_names};
 use rswfn_api::writer::{FchWriter, MfnWriter, Writer};
@@ -64,7 +65,7 @@ impl Default for PiKsOptions {
             screen: 1.0e-11,
             max_mem_mb: 8000,
             conv: 1.0e-8,
-            max_iter: 60,
+            max_iter: 200,
             nrad: 100,
             lsph: 74,
         }
@@ -423,6 +424,36 @@ fn pi_ks_func(mole: &Mole, func: Option<&str>) -> ServiceResult<XcFunc> {
     XcFunc::from_name(&name).ok_or_else(|| format!("文件中的泛函不受支持: {name}；请用 -f 指定泛函"))
 }
 
+/// 解析多块约束字符串，如 `1-2:2;3-4:2;5-6:2`（原子 1 基，分号分隔块，`:` 后为可选总电子数）
+fn parse_pi_blocks(spec: &str, natm: usize) -> ServiceResult<Vec<PiBlock>> {
+    let mut blocks = Vec::new();
+    for seg in spec.split(';') {
+        let seg = seg.trim();
+        if seg.is_empty() {
+            continue;
+        }
+        let (atom_spec, electrons) = match seg.split_once(':') {
+            Some((a, e)) => {
+                let e: f64 = e.trim().parse().map_err(|_| format!("无法解析 π 块电子数: {seg}"))?;
+                (a, Some(e))
+            }
+            None => (seg, None),
+        };
+        let atoms = parse_atom_list(atom_spec.trim(), natm)?;
+        if atoms.is_empty() {
+            return Err(format!("π 块为空: {seg}"));
+        }
+        blocks.push(match electrons {
+            Some(e) => PiBlock::with_electrons(atoms, e),
+            None => PiBlock::new(atoms),
+        });
+    }
+    if blocks.is_empty() {
+        return Err(format!("未解析到任何 π 块: {spec}"));
+    }
+    Ok(blocks)
+}
+
 /// 由 `--atoms` / `--localized-atoms` 构造逐原子的 π 相互作用开关
 fn pi_ks_interact(mole: &Mole, atoms: Option<&str>, localized_atoms: Option<&str>) -> ServiceResult<Vec<bool>> {
     let natm = mole.atoms().len();
@@ -443,19 +474,32 @@ fn pi_ks_interact(mole: &Mole, atoms: Option<&str>, localized_atoms: Option<&str
     }
 }
 
+/// 追加单个 π-KS SCF 状态的收敛信息到备注
+fn push_pi_ks_state_notes(report: &mut Report, name: &str, state: &PiKsResult) {
+    report.notes.push(format!(
+        "{name}: {}，迭代 {} 次，ΔE = {:.2e}，SCF 耗时 {:.3} s",
+        if state.converged { "已收敛" } else { "未收敛" },
+        state.niter,
+        state.delta_eng,
+        state.time_scf.as_secs_f64()
+    ));
+}
+
 /// 冻结 σ 背景下的 π 电子 Kohn-Sham 自洽场（π-KS）
 ///
 /// `interact[atm] == true` 表示该原子的 π 电子可与其他原子相互作用（离域），
 /// `false` 表示定域在该原子上；同时计算该状态与全定域参考态的能量。
-pub fn pi_ks(input: &Path, func: Option<&str>, atoms: Option<&str>, localized_atoms: Option<&str>, opts: &PiKsOptions) -> ServiceResult<Report> {
+///
+/// 定域参考采用 AO6（非正交原子块）；
+/// 给定 `blocks` 时运行多块约束（`PiConstraint::Blocks`），同时输出全离域/全定域/多块能量。
+pub fn pi_ks(input: &Path, func: Option<&str>, atoms: Option<&str>, localized_atoms: Option<&str>, blocks: Option<&str>, opts: &PiKsOptions) -> ServiceResult<Report> {
     let mole = super::load_mole(input)?;
     require_coefs(&mole)?;
     let xc = pi_ks_func(&mole, func)?;
-    let interact = pi_ks_interact(&mole, atoms, localized_atoms)?;
-    let custom = atoms.is_some() || localized_atoms.is_some();
     let func_name = xc.name().to_uppercase();
     let [nela, nelb] = mole.atoms.neles;
     let is_open = nela != nelb;
+    let nato_car = mole.basis().shls.nato("car");
 
     let mut caler = qmcal::pi_ks::PiKs::with_grid(&mole, opts.nrad, opts.lsph, xc);
     caler.screen = opts.screen;
@@ -464,13 +508,93 @@ pub fn pi_ks(input: &Path, func: Option<&str>, atoms: Option<&str>, localized_at
     caler.max_iter = opts.max_iter;
 
     let t0 = Instant::now();
+
+    if let Some(block_spec) = blocks {
+        let natm = mole.atoms().len();
+        let blocks = parse_pi_blocks(block_spec, natm)?;
+        let res = caler.run_blocks(blocks)?;
+        let time_total = t0.elapsed();
+
+        let mut report = report_for(format!("冻结 σ 背景下的 π 电子 Kohn-Sham（π-KS，{func_name}）"), &mole);
+        report.fields.push(Field::new("泛函", func_name));
+        report.fields.push(Field::new("定域参考", "AO6（非正交原子块）"));
+        report.fields.push(Field::new("波函数", if res.is_open { "开壳层（α/β 两套通道）" } else { "闭壳层" }));
+        report.fields.push(Field::new("π 约化基", format!("{} / {nato_car}（笛卡尔原子轨道）", res.npi)));
+        report.fields.push(Field::new("格点", format!("{} 径向 × {} 球面", opts.nrad, opts.lsph)));
+        report.fields.push(Field::new(
+            "π 电子数",
+            if res.is_open {
+                format!("{:.6}（α {:.6}，β {:.6}）", res.npi_elec, res.npi_elec_a, res.npi_elec_b)
+            } else {
+                format!("{:.6}", res.npi_elec)
+            },
+        ));
+
+        let syms = mole.atoms().syms();
+        if let PiConstraint::Blocks(blocks) = &res.blocks.constraint {
+            let mut btable = Table::new(vec![Column::left("块"), Column::left("原子"), Column::left("显式电子数"), Column::left("SCF 状态")]);
+            for (i, blk) in blocks.iter().enumerate() {
+                let atoms_str: Vec<String> = blk.atoms.iter().map(|&a| format!("{}({})", a + 1, syms[a])).collect();
+                let e_str = match blk.electrons {
+                    Some(e) => format!("{e}"),
+                    None => "MOCV".to_string(),
+                };
+                btable.push_row([(i + 1).to_string(), atoms_str.join(" "), e_str, if res.blocks.converged { "已收敛".to_string() } else { "未收敛".to_string() }]);
+            }
+            report.tables.push(btable);
+        }
+
+        let mut energy_table = Table::new(vec![Column::left("状态"), Column::left("说明"), Column::right("E_emb（Hartree）")]);
+        energy_table.push_row(["全离域态 E(π_MO)".to_string(), "所有原子的 π 电子在 π 子空间自由离域".to_string(), format!("{:.10}", res.e_pi_mo)]);
+        energy_table.push_row(["全定域态 E(π_AO)".to_string(), "所有原子间无 π 耦合".to_string(), format!("{:.10}", res.e_pi_ao)]);
+        energy_table.push_row(["多块约束态 E(blocks)".to_string(), "块内离域、块间 Fock 耦合关闭".to_string(), format!("{:.10}", res.e_blocks)]);
+        energy_table.push_row(["E(blocks) − E(π_MO)".to_string(), "多块相对离域参考".to_string(), format!("{:.10}", res.e_blocks_minus_mo)]);
+        energy_table.push_row(["E(blocks) − E(π_AO)".to_string(), "多块相对全定域参考".to_string(), format!("{:.10}", res.e_blocks_minus_ao)]);
+        report.tables.push(energy_table);
+
+        let mut breakdown = Table::new(vec![Column::left("能量分量"), Column::left("表达式"), Column::right("离域态"), Column::right("全定域态"), Column::right("多块态")]);
+        let rows = [
+            ("核心部分", "Tr(D_π H) + Tr(D_π J_σ) − a_x Σ_σ Tr(D_π^σ K_σ^σ)", res.mo.e_core, res.ao.e_core, res.blocks.e_core),
+            ("π-π 库仑", "½ Tr(D_π J_π)", res.mo.e_j, res.ao.e_j, res.blocks.e_j),
+            ("π-π 精确交换", "−(a_x/2) Σ_σ Tr(D_π^σ K[D_π^σ])", res.mo.e_k, res.ao.e_k, res.blocks.e_k),
+            ("总密度 XC", "E_xc[ρ_π + ρ_σ]", res.mo.e_xc_tot, res.ao.e_xc_tot, res.blocks.e_xc_tot),
+            ("σ 背景 XC", "E_xc[ρ_σ]", res.mo.e_xc_sigma, res.ao.e_xc_sigma, res.blocks.e_xc_sigma),
+            ("嵌入 π 能量", "E_emb", res.mo.e_emb, res.ao.e_emb, res.blocks.e_emb),
+        ];
+        for (label, expr, v_mo, v_ao, v_blk) in rows {
+            breakdown.push_row([label.to_string(), expr.to_string(), format!("{v_mo:.10}"), format!("{v_ao:.10}"), format!("{v_blk:.10}")]);
+        }
+        report.tables.push(breakdown);
+
+        report.fields.push(Field::new("静态 E_emb[D_π^MO]", format!("{:>20.10} Hartree", res.e_pi_mocv)));
+        let kcal = 627.509474;
+        report
+            .notes
+            .push(format!("E(blocks) − E(π_MO) = {:.10} Hartree = {:.2} kcal/mol", res.e_blocks_minus_mo, res.e_blocks_minus_mo * kcal));
+        report
+            .notes
+            .push(format!("E(blocks) − E(π_AO) = {:.10} Hartree = {:.2} kcal/mol", res.e_blocks_minus_ao, res.e_blocks_minus_ao * kcal));
+        for (name, state) in [("全离域态", &res.mo), ("全定域态", &res.ao), ("多块约束态", &res.blocks)] {
+            push_pi_ks_state_notes(&mut report, name, state);
+        }
+        report.notes.push(format!("总耗时（含初始化）: {:.3} s", time_total.as_secs_f64()));
+        if !res.mo.converged || !res.ao.converged || !res.blocks.converged {
+            report.notes.push("警告: 至少一个 SCF 未收敛，结果可能不可靠".to_string());
+        }
+        report.notes.push("提示: π-KS 能量为冻结 σ 背景下的 π 电子嵌入能（E_emb），不含核排斥与 σ 自能，不是分子总能量".to_string());
+        return Ok(report);
+    }
+
+    let interact = pi_ks_interact(&mole, atoms, localized_atoms)?;
+    let custom = atoms.is_some() || localized_atoms.is_some();
     let res = caler.run_interact(&interact)?;
     let time_total = t0.elapsed();
 
     let mut report = report_for(format!("冻结 σ 背景下的 π 电子 Kohn-Sham（π-KS，{func_name}）"), &mole);
     report.fields.push(Field::new("泛函", func_name));
+    report.fields.push(Field::new("定域参考", "AO6（非正交原子块）"));
     report.fields.push(Field::new("波函数", if res.is_open { "开壳层（α/β 两套通道）" } else { "闭壳层" }));
-    report.fields.push(Field::new("π 约化基", format!("{} / {}（笛卡尔原子轨道）", res.npi, mole.basis().shls.nato("car"))));
+    report.fields.push(Field::new("π 约化基", format!("{} / {nato_car}（笛卡尔原子轨道）", res.npi)));
     report.fields.push(Field::new("格点", format!("{} 径向 × {} 球面", opts.nrad, opts.lsph)));
     report.fields.push(Field::new(
         "π 电子数",
@@ -520,13 +644,7 @@ pub fn pi_ks(input: &Path, func: Option<&str>, atoms: Option<&str>, localized_at
     }
 
     for (name, state) in [("离域/指定态", &res.mo), ("全定域态", &res.ao)] {
-        report.notes.push(format!(
-            "{name}: {}，迭代 {} 次，ΔE = {:.2e}，SCF 耗时 {:.3} s",
-            if state.converged { "已收敛" } else { "未收敛" },
-            state.niter,
-            state.delta_eng,
-            state.time_scf.as_secs_f64()
-        ));
+        push_pi_ks_state_notes(&mut report, name, state);
     }
     report.notes.push(format!("总耗时（含初始化）: {:.3} s", time_total.as_secs_f64()));
     if !res.mo.converged || !res.ao.converged {

@@ -405,9 +405,17 @@ impl<'m> LKS<'m> {
             stms.insert(atm, stm);
         }
 
-        // 2. 选出 π 对称的原子轨道：局部 x 指数为奇数
+        // 2. 选出 π 对称的原子轨道：局部 x 指数为奇数，并排除芯层 p 壳层
         let cars = &mole.basis().atos().cars;
-        let pi_atos: Vec<usize> = (0..cars.len()).filter(|&k| cars[k].lmn()[0] % 2 == 1).collect();
+        let uplo = mole.basis().shls.uplo("car").clone();
+        let core_p = mole.core_p_shell_mask();
+        let mut ao2shl = vec![0usize; cars.len()];
+        for (s, [up, lo]) in uplo.iter().enumerate() {
+            for idx in *up..*lo {
+                ao2shl[idx] = s;
+            }
+        }
+        let pi_atos: Vec<usize> = (0..cars.len()).filter(|&k| !core_p.get(ao2shl[k]).copied().unwrap_or(false) && cars[k].lmn()[0] % 2 == 1).collect();
 
         // 3. 分子数值积分格点（对外接收球面格点数 angular，底层用 NSPH 下标 lsph）
         let grid_caler = gridprop::dftgrid::Calculator::new(mole);
@@ -415,7 +423,6 @@ impl<'m> LKS<'m> {
         let (grids, weits, _, _) = grid_caler.mol_grids(radial, lsph);
 
         // 4. 各壳层的局部坐标变换矩阵（笛卡尔形式，与 RsInt::mat1e_lcs 一致）
-        let uplo = mole.basis().shls.uplo("car").clone();
         let ts: Vec<Array2<f64>> = uplo
             .iter()
             .enumerate()
@@ -426,13 +433,6 @@ impl<'m> LKS<'m> {
             .collect();
 
         // 5. 每个壳层内部的 π 分量：(局部分量下标, π 约化基下标)
-        let nato = mole.basis().shls.nato("car");
-        let mut ao2shl = vec![0usize; nato];
-        for (s, [up, lo]) in uplo.iter().enumerate() {
-            for idx in *up..*lo {
-                ao2shl[idx] = s;
-            }
-        }
         let mut pi_comp: Vec<Vec<(usize, usize)>> = vec![Vec::new(); uplo.len()];
         for (pidx, &g) in pi_atos.iter().enumerate() {
             let s = ao2shl[g];

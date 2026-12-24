@@ -34,6 +34,14 @@ pub fn mocv_atos(mole: &Mole, dest: &MocvDest) -> Vec<usize> {
     let mut atos = vec![];
     let ato_syms = mole.basis().atos().syms("sph");
     let ato_atms = mole.basis().atos().atms("sph");
+    let core_p = mole.core_p_shell_mask();
+    let uplo_sph = mole.basis().shls.uplo("sph");
+    let mut ao2shl = vec![0usize; ato_syms.len()];
+    for (s, [up, lo]) in uplo_sph.iter().enumerate() {
+        for idx in *up..*lo {
+            ao2shl[idx] = s;
+        }
+    }
 
     let mut atm_syms = HashMap::new(); // 每个原子保留的符号
     let natm = mole.atoms.len();
@@ -43,12 +51,13 @@ pub fn mocv_atos(mole: &Mole, dest: &MocvDest) -> Vec<usize> {
         atm_syms.insert(i, syms);
     }
     let nato = ato_syms.len();
-    let ato_locs = mole.basis().atos().locs("sph");
     for i in 0..nato {
         let atm = ato_atms[i];
         let sym = &ato_syms[i];
         let keeps = atm_syms.get(&atm).unwrap();
-        if keeps.contains(sym) {
+        // 芯层 p 壳层不再进入 MOCV π 子空间（同壳层 s 分量仍留给 σ 分析）
+        let is_core_p = core_p.get(ao2shl[i]).copied().unwrap_or(false);
+        if keeps.contains(sym) && !is_core_p {
             atos.push(i);
         }
     }

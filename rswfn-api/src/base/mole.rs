@@ -250,6 +250,91 @@ impl Mole {
         }
         is_line
     }
+
+    /// 返回每个基组壳层是否为“芯层 p 壳层”的掩码（长度 = 壳层总数）
+    ///
+    /// 高斯基组壳层只记录角动量、不记录主量子数。这里用元素电子排布
+    /// （`ELES`/`NLMS`）先找出价层主量子数 `n_val`，把占据的、`n < n_val` 的
+    /// p 子层计为芯层 p；再对同原子的 p 壳层按最大高斯指数从大到小排序，
+    /// 取最紧的 `core_cnt` 个。
+    ///
+    /// 为避免把 ECP 价基组里劈裂的价 p 误删，还要求：
+    /// - 原子没有明显 ECP（有效核电荷不小于原子序数 - 0.5）；
+    /// - 候选芯层 p 壳层的最大指数至少为 50；
+    /// - 价层仍留有 p 壳层（该原子的 p 壳层数 > `core_cnt`）。
+    pub fn core_p_shell_mask(&self) -> Vec<bool> {
+        let Some(basis) = &self.basis else {
+            return Vec::new();
+        };
+        let shls = &basis.shls;
+        let nshl = shls.len();
+        let mut mask = vec![false; nshl];
+        let natm = self.atoms.len();
+        for atm in 0..natm {
+            let atom = self.atoms.get(atm);
+            // 明显 ECP：保留价层/芯层都交给 ECP 处理
+            if atom.crg < atom.nuc as f64 - 0.5 {
+                continue;
+            }
+            let core_cnt = core_p_count(atom.nuc);
+            if core_cnt == 0 {
+                continue;
+            }
+            let mut p_shells: Vec<(usize, f64)> = Vec::new();
+            for s in 0..nshl {
+                let shl = shls.get(s);
+                if shl.atm != atm || shl.ang != 1 {
+                    continue;
+                }
+                let alp_max = shl.alps.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+                if alp_max.is_finite() {
+                    p_shells.push((s, alp_max));
+                }
+            }
+            if p_shells.len() <= core_cnt {
+                continue;
+            }
+            p_shells.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+            let candidates = &p_shells[..core_cnt];
+            if candidates.iter().any(|&(_, alp)| alp < 50.0) {
+                continue;
+            }
+            for &(s, _) in candidates {
+                mask[s] = true;
+            }
+        }
+        mask
+    }
+}
+
+/// 该元素的芯层 p 子层数量（电子排布中占据的、`n < n_val` 的 p 子层）
+fn core_p_count(nuc: usize) -> usize {
+    if nuc == 0 {
+        return 0;
+    }
+    let Some(eles_row) = elems::ELES.get(nuc - 1) else {
+        return 0;
+    };
+    let mut n_val = 0usize;
+    for (i, &nele) in eles_row.iter().enumerate() {
+        if nele > 0 {
+            if let Some(&(n, _, _)) = elems::NLMS.get(i) {
+                n_val = n_val.max(n);
+            }
+        }
+    }
+    let mut subshells: Vec<usize> = Vec::new();
+    for (i, &nele) in eles_row.iter().enumerate() {
+        if nele == 0 {
+            continue;
+        }
+        if let Some(&(n, l, _)) = elems::NLMS.get(i) {
+            if l == 1 && n < n_val && !subshells.contains(&n) {
+                subshells.push(n);
+            }
+        }
+    }
+    subshells.len()
 }
 
 impl fmt::Display for Mole {

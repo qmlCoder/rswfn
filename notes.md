@@ -1,5 +1,58 @@
 # 变更记录
 
+## 2026-12-15 PISD 支持 MOCV 方法
+
+- `rswfn-api/src/props/moleprop/aromacity.rs`：`Calculator::PISD(rings, method)` 直接接受方法参数，
+  支持 `pocv` 与 `mocv`（使用 `order::Calculator::pi_mocv` 的 π 键级矩阵）；未知方法返回错误。
+- `rswfn-cli`：`moleprop aromacity` 新增 `--method pocv|mocv`，输出/回退分支均按所选方法计算并显示方法名；
+  `README.md` 补充 `--method mocv` 示例。
+- 测试：`tests/aromacity.rs` 新增 MOCV 苯/苯酚与未知方法校验。
+
+## 2026-12-15 修复芳香性 PISD 实现
+
+- `rswfn-api/src/props/moleprop/aromacity.rs`：
+  - PISD 改为环内 π 键级的总体标准差（`sqrt(mean((b_k - mean)^2))`），不再误用求和；
+  - 按环的边取键：校验每个环是单个简单环（原子索引不重复、环内每原子恰有 2 条键且连通），
+    不再把任意原子集合内的弦键/跨环键算入，也不再按 `0..natm-1` 遍历（消除空分子下溢与 O(natm²) 扫描）；
+  - `rings=None` 的回退语义明确为全分子非氢键的 π 键级标准差（不再把全部原子当作一个环）；
+  - 删除未使用的 `use rayon::vec;`。
+- `rswfn-cli/src/cli/service/moleprop.rs`：无环回退字段改为“全分子π键级标准差”，并注明不属于环芳香性 PISD。
+- 测试：新增 `tests/aromacity.rs`（苯环 PISD≈0、苯酚环 PISD>0、非法环/越界/重复原子报错）。
+
+## 2026-12-15 移除 π-KS 的 Löwdin 正交 AO 参考
+
+- `rswfn-api/src/qmcal/pi-ks.rs`：删除 `PiReference` 枚举及 Löwdin 正交化分支，
+  定域参考只保留 AO6（非正交原子块、块内广义本征求解）；删除 `PiKs.reference` / `with_reference`、
+  结果中的 `reference` 字段，以及仅 Löwdin 使用的 `PiSetup.xmat` / `s_half`（`build_setup` 内仍保留局部
+  `s_half` 用于计算 MOCV 原子布居）。
+- `rswfn-cli`：`qmcal pi-ks` 删除 `--reference` 选项与 `parse_pi_reference`，报告固定标注
+  “定域参考: AO6（非正交原子块）”；`README.md` 移除 `--reference lowdin` 用例。
+- 测试：`tests/pi_ks.rs` 移除 Löwdin 对照断言，其余 AO6 / Kekulé 多块 / 芯层 p 测试保留。
+
+## 2026-12-15 π-KS 改用 AO6 定域参考、支持多块约束与芯层 p 过滤
+
+- `rswfn-api/src/qmcal/pi-ks.rs`：
+  - 定域参考新增 `PiReference::{Ao6, Lowdin}`（默认 `Ao6`）与 `PiKs::with_grid`/`with_reference`：
+    AO6 在原始非正交 π AO 子空间内按块解广义本征 `F_b C_b = S_b C_b ε`（块内用块重叠 `S_b`），
+    块间 Fock 耦合关闭、块间 AO 不必正交；Löwdin 仍保留 `--reference lowdin` 作正交轨道口径。
+  - 新增 `PiBlock { atoms, electrons }`、`PiConstraint::Blocks(Vec<PiBlock>)` 与 `PiKs::run_blocks`：
+    块内原子共享离域子空间；未列出的原子自动各自成块；`electrons: Some(e)` 为显式总电子数，
+    总和必须与 MOCV π 电子总数一致（默认 1e-3 容差），`None` 用块内 MOCV 原子布居之和。
+  - 多块/选择性约束（Blocks/Selective）SCF 改用阻尼混合（新密度权重 0.4，默认 200 次）；
+    Free/Atomic 仍用 DIIS；迭代收敛时用最终密度重算一次能量与各分量。
+  - AO6 下将初猜密度投影到块内；结果结构新增 `reference` 字段并新增 `PiBlocksResult`
+    （含 `e_blocks`、`e_blocks_minus_mo`、`e_blocks_minus_ao`）。
+- 芯层 p 过滤（参考《环状体系AO6多块离域能》）：
+  - `base/mole.rs` 新增 `Mole::core_p_shell_mask`：按 `ELES/NLMS` 确定价层主量子数、occupied
+    `n < n_val` 的 p 子层为芯层 p，按最大指数取最紧壳层并加 ECP(指数>=50、价层仍有 p)保护；
+  - `props/orbtprop/mocv.rs::mocv_atos` 与 `qmcal/lks.rs` — 构造 π 基时均排除芯层 p 壳层。
+- `rswfn-cli`：`qmcal pi-ks` 新增 `--blocks`（如 `"1-2:2;3-4:2;5-6:2"`）与 `--reference ao6|lowdin`；
+  默认参考 AO6、默认 maxiter 200；`--blocks` 与 `--atoms/--localized-atoms` 互斥；报告展示块划分、
+  全离域/全定域/多块能量、分量分解与 kcal/mol 差值；`README.md` 补充用例。
+- 测试：`tests/pi_ks.rs` 新增 `test_pi_ks_c6h6_ao6_kekule`（AO6/Löwdin/多块/显式电子数及错误校验）
+  与 `test_core_p_shell_mask_sulfur`；`cargo test -p rswfn-api --test pi_ks`（5/5）通过；
+  CLI `qmcal pi-ks --blocks ...` / `--reference lowdin` 实测正常（苯 Kekulé−MO ≈ 22 kcal/mol）。
+
 ## 2026-12-15 π-KS 支持按原子指定 π 相互作用并接入 CLI
 
 - `rswfn-api/src/qmcal/pi-ks.rs`：

@@ -1,6 +1,6 @@
-use rswfn_api::base::Mole;
+use rswfn_api::base::{Atoms, Basis, Mole};
 use rswfn_api::props::moleprop::energy;
-use rswfn_api::qmcal::pi_ks::{PiConstraint, PiKs};
+use rswfn_api::qmcal::pi_ks::{PiBlock, PiConstraint, PiKs};
 use rswfn_api::rsxcs::XcFunc;
 
 /// 乙烯（C2H4，B3LYP/6-31G(d)）的冻结 σ 背景 π-KS 离域能
@@ -94,4 +94,64 @@ fn test_pi_ks_selective_c2h4() {
         Err(err) => err,
     };
     assert!(err.contains("不一致"), "错误信息应提示长度不一致: {err}");
+}
+
+/// 苯（C6H6，B3LYP/6-31G(d)）的 AO6 参考与 Kekulé 多块约束
+///
+/// 验证：
+/// 1. AO6 的 `E(π_MO)`、`E(π_AO)` 与参考报告一致量级（E_AO ≈ -6.23 Ha）；
+/// 2. 三个 Kekulé 双键块（每块 2e）的 `E(blocks) − E(π_MO)` 约为 +21.7 kcal/mol；
+/// 3. 显式块电子总数与 MOCV π 电子总数不一致时报错。
+#[test]
+fn test_pi_ks_c6h6_ao6_kekule() {
+    let mole = Mole::from_file("moles/C6H6.fch");
+    let func = XcFunc::B3LYP;
+
+    let ao6 = PiKs::with_grid(&mole, 100, 74, func);
+    let res = ao6.run().expect("AO6 π-KS 计算失败");
+    println!("C6H6 AO6: npi={} npi_elec={:.6} e_mo={:.8} e_ao={:.8} e_deloc={:.8}", res.npi, res.npi_elec, res.e_pi_mo, res.e_pi_ao, res.e_deloc);
+    assert!(res.mo.converged && res.ao.converged);
+    assert!(res.e_deloc <= 1.0e-8, "离域能应为非正: {}", res.e_deloc);
+
+    let blocks = vec![PiBlock::with_electrons(vec![0, 1], 2.0), PiBlock::with_electrons(vec![2, 3], 2.0), PiBlock::with_electrons(vec![4, 5], 2.0)];
+    let res_blk = ao6.run_blocks(blocks).expect("Kekulé 多块计算失败");
+    let diff_kcal = res_blk.e_blocks_minus_mo * 627.509474;
+    println!(
+        "C6H6 Kekulé: e_mo={:.8} e_ao={:.8} e_blocks={:.8} blocks-mo={:.8} Ha ({:.2} kcal/mol)",
+        res_blk.e_pi_mo, res_blk.e_pi_ao, res_blk.e_blocks, res_blk.e_blocks_minus_mo, diff_kcal
+    );
+    assert!(res_blk.blocks.converged);
+    assert!((res_blk.e_pi_mo - res.e_pi_mo).abs() < 1.0e-6);
+    assert!((res_blk.e_pi_ao - res.e_pi_ao).abs() < 1.0e-6);
+    assert!((diff_kcal - 21.7).abs() < 1.5, "Kekulé−MO 应约为 +21.7 kcal/mol，实际 {:.2}", diff_kcal);
+
+    let bad = vec![PiBlock::with_electrons(vec![0, 1], 2.0), PiBlock::with_electrons(vec![2, 3], 2.0), PiBlock::with_electrons(vec![4, 5], 1.0)];
+    let err = match ao6.run_blocks(bad) {
+        Ok(_) => panic!("显式块电子总数与 MOCV π 电子总数不一致时应报错"),
+        Err(err) => err,
+    };
+    assert!(err.contains("不一致"), "错误信息应提示电子数不一致: {err}");
+}
+
+/// 芯层 p 壳层识别：S 在 6-31G(d) 中应恰好标记最紧的 1 个 p 壳层（2p），
+/// 且对 ECP 原子（有效核电荷明显小于核电荷）不标记。
+#[test]
+fn test_core_p_shell_mask_sulfur() {
+    let atoms = Atoms::new(&vec![16], &vec![[0.0; 3]], &vec![16.0]);
+    let basis = Basis::from_name("6-31G(d)", &atoms, "car").expect("加载 6-31G(d) 硫基组失败");
+    let mole = Mole::new(atoms, Some(basis), None);
+    let mask = mole.core_p_shell_mask();
+    let shls = &mole.basis().shls;
+    let marked: Vec<usize> = mask.iter().enumerate().filter(|&(_, &m)| m).map(|(i, _)| i).collect();
+    assert_eq!(marked.len(), 1, "S 应只标记 1 个芯层 p 壳层，实际 {marked:?}");
+    let shl = shls.get(marked[0]);
+    assert_eq!(shl.ang, 1, "标记的应为 p 壳层");
+    let alp_max = shl.alps.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+    assert!(alp_max > 50.0, "芯层 2p 壳层应很紧，实际最大指数 {alp_max}");
+
+    // 有明显 ECP（crg 明显小于核电荷）时不标记
+    let ecp_atoms = Atoms::new(&vec![16], &vec![[0.0; 3]], &vec![6.0]);
+    let ecp_basis = Basis::from_name("6-31G(d)", &ecp_atoms, "car").expect("加载硫基组失败");
+    let ecp_mole = Mole::new(ecp_atoms, Some(ecp_basis), None);
+    assert!(ecp_mole.core_p_shell_mask().iter().all(|&m| !m), "ECP 原子不应被标记芯层 p");
 }

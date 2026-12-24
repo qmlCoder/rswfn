@@ -1,7 +1,7 @@
 //! 分子属性分析任务。
 
-use rswfn_api::base::Mole;
 use crate::cli::report::{Column, Field, Report, Table};
+use rswfn_api::base::Mole;
 use rswfn_api::props::moleprop;
 
 use super::{ServiceResult, parse_func, report_for, require_coefs};
@@ -29,10 +29,11 @@ pub fn parse_atom_list(spec: &str, natm: usize) -> ServiceResult<Vec<usize>> {
 }
 
 /// 芳香性分析（PISD）
-pub fn aromacity(mole: &Mole, rings: &[String]) -> ServiceResult<Report> {
+pub fn aromacity(mole: &Mole, rings: &[String], method: &str) -> ServiceResult<Report> {
     require_coefs(mole)?;
     let natm = mole.atoms().len();
     let caler = moleprop::aromacity::Calculator::new(mole);
+    let method = method.to_lowercase();
 
     // 未指定环时自动检测分子中的最小环（SSSR）
     let rings: Vec<Vec<usize>> = if rings.is_empty() {
@@ -42,18 +43,20 @@ pub fn aromacity(mole: &Mole, rings: &[String]) -> ServiceResult<Report> {
     };
 
     if rings.is_empty() {
-        // 无环结构：回退为计算全分子非氢键的π键级和
-        let vals = caler.PISD(None)?;
-        let mut report = report_for("芳香性分析（π键级方法）", mole);
-        report.fields.push(Field::new("全分子π键级和", format!("{:.6}", vals[0])));
-        report.notes.push("未检测到环，按全分子统计".to_string());
+        // 无环结构：回退为全分子所有非氢键的 π 键级标准差（不是环 PISD）
+        let vals = caler.PISD(None, &method)?;
+        let mut report = report_for(format!("芳香性分析（π键级标准差，{} 方法）", method.to_uppercase()), mole);
+        report.fields.push(Field::new("轨道改造方法", method.to_uppercase()));
+        report.fields.push(Field::new("全分子π键级标准差", format!("{:.6}", vals[0])));
+        report.notes.push("未检测到环，按全分子非氢键统计（不属于环芳香性 PISD）".to_string());
         return Ok(report);
     }
 
-    let vals = caler.PISD(Some(&rings))?;
+    let vals = caler.PISD(Some(&rings), &method)?;
     let syms = mole.atoms().syms();
 
-    let mut report = report_for("芳香性分析（π键级方法）", mole);
+    let mut report = report_for(format!("芳香性分析（π键级标准差，{} 方法）", method.to_uppercase()), mole);
+    report.fields.push(Field::new("轨道改造方法", method.to_uppercase()));
     let mut table = Table::new(vec![Column::right("环"), Column::left("原子列表"), Column::right("PISD 值")]);
     for (i, (ring, &val)) in rings.iter().zip(vals.iter()).enumerate() {
         let desc: Vec<String> = ring.iter().map(|&a| format!("{}({})", a + 1, syms[a])).collect();
