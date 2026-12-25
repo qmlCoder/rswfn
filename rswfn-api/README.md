@@ -69,6 +69,25 @@ fn main() {
 }
 ```
 
+For a **frozen Mulliken pair interaction** (not a dissociation energy), use
+`bond_interaction_energy` for the five signed terms, or
+`bond_interaction_energy_decom` for the same total and its additive local-axis
+channels. Indices are zero-based, energies in Hartree. The calculation is for
+restricted all-electron s/p/d/f wavefunctions with HF or a built-in functional.
+Unlike `bond_energy`, the three-term difference includes nuclear repulsion and
+assigns semilocal XC to the atoms, not the pair.
+
+```rust
+use rswfn_api::{base::Mole, props::bondprop::energy::Calculator};
+
+let molecule = Mole::from_file("moles/C2H4.out");
+let parts = Calculator::new(&molecule).bond_interaction_energy_decom(0, 3).unwrap();
+println!("M = {} Ha; [σ, π, δ, φ] = {:?}", parts.energy.total(), parts.components());
+println!("σ(A)–π(B) = {} Ha", parts.matrix[0][1].total());
+```
+
+[Derivation, conventions and examples (Chinese PDF)](docs/键相互作用能.pdf)
+
 A π energy decomposition and an SCF calculation look like this:
 
 ```rust

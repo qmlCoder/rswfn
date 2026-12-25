@@ -101,6 +101,73 @@ pub fn decom(mole: &Mole, atm1: usize, atm2: usize) -> ServiceResult<Report> {
     Ok(report)
 }
 
+/// 冻结 Mulliken 原子对的三项差，非原有的密度扣除键能。
+pub fn interaction(mole: &Mole, atm1: usize, atm2: usize, decom: bool, func: Option<&str>) -> ServiceResult<Report> {
+    const KCAL: f64 = 627.5094740631;
+    const LABELS: [&str; 4] = ["σ", "π", "δ", "φ"];
+    require_coefs(mole)?;
+    check_pair(mole, atm1, atm2)?;
+    let calc = match parse_func(func)? {
+        Some(f) => bondprop::energy::Calculator::with_func(mole, f),
+        None => bondprop::energy::Calculator::new(mole),
+    };
+    let (a, b) = (atm1 - 1, atm2 - 1);
+    let syms = mole.atoms().syms();
+    let mut report = report_for(format!("Mulliken 键相互作用能: {atm1}({}) - {atm2}({})", syms[a], syms[b]), mole);
+    let parts = decom.then(|| calc.bond_interaction_energy_decom(a, b)).transpose()?;
+    let e = match &parts {
+        Some(p) => p.energy,
+        None => calc.bond_interaction_energy(a, b)?,
+    };
+    let mut terms = Table::new(vec![Column::left("项目"), Column::right("Hartree"), Column::right("kcal/mol")]);
+    for (name, value) in [
+        ("核排斥", e.nuclear),
+        ("A电子-B核", e.electrons_a_nucleus_b),
+        ("B电子-A核", e.electrons_b_nucleus_a),
+        ("库仑", e.coulomb),
+        ("精确交换", e.exchange),
+        ("M", e.total()),
+    ] {
+        terms.push_row([name.to_string(), format!("{value:.12}"), format!("{:.8}", value * KCAL)]);
+    }
+    report.tables.push(terms);
+    report.notes.push("M = E(A+B) − E(A) − E(B)；冻结母体密度，负值表示稳定化，不是解离能。".into());
+    if let Some(p) = parts {
+        let totals = p.components();
+        let exchange = p.exchange_components();
+        let mut channels = Table::new(vec![
+            Column::left("通道"),
+            Column::right("A电子数"),
+            Column::right("B电子数"),
+            Column::right("静电(Ha)"),
+            Column::right("交换(Ha)"),
+            Column::right("合计(Ha)"),
+            Column::right("kcal/mol"),
+        ]);
+        let mut cols = vec![Column::left("A/B (Ha)")];
+        cols.extend(LABELS.map(Column::right));
+        let mut matrix = Table::new(cols);
+        for (i, label) in LABELS.iter().enumerate() {
+            channels.push_row([
+                label.to_string(),
+                format!("{:.9}", p.population_a[i]),
+                format!("{:.9}", p.population_b[i]),
+                format!("{:.12}", totals[i] - exchange[i]),
+                format!("{:.12}", exchange[i]),
+                format!("{:.12}", totals[i]),
+                format!("{:.8}", totals[i] * KCAL),
+            ]);
+            let mut row = vec![label.to_string()];
+            row.extend(p.matrix[i].map(|cell| format!("{:.12}", cell.total())));
+            matrix.push_row(row);
+        }
+        report.tables.extend([channels, matrix]);
+        report = report.field("分量和 − M (Ha)", format!("{:.3e}", p.closure_error()));
+        report.notes.push("核电荷按本端布居比例分摊；矩阵行为 A、列为 B，各分量取行和与列和的平均。".into());
+    }
+    Ok(report)
+}
+
 /// 键能（以及可选的 σ/π/δ/φ 键能分解）
 ///
 /// `decom` 为真时改用 `bond_energy_decom`，按 MOCV 局部坐标系分别保留
