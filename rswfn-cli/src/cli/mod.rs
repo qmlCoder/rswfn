@@ -242,6 +242,24 @@ enum BondpropCmds {
     /// 键级分析（Mayer / Wiberg / 轨道键级 / π 键级 / 键级分解）
     #[command(subcommand)]
     Order(OrderCmds),
+    /// 键相互作用能（Mulliken 冻结原子对，非解离能）
+    ///
+    /// 限制性闭壳层、全电子 s/p/d/f；保留静电和泛函加权精确交换。
+    /// 与 energy 子命令的密度扣除四项差不同。
+    Interaction {
+        /// 原子 A 序号（从 1 开始）
+        atm1: usize,
+        /// 原子 B 序号（从 1 开始）
+        atm2: usize,
+        /// 输出 σ/π/δ/φ 的可加分解、混合矩阵和闭合误差
+        #[arg(long)]
+        decom: bool,
+        /// 内置泛函名或 hf；缺省时从文件头读取
+        #[arg(short = 'f', long)]
+        func: Option<String>,
+        /// 高斯 log/out/fch/fchk 文件路径
+        filepath: PathBuf,
+    },
     /// 键能（闭壳层）
     ///
     /// 泛函默认从 log/out/fch/fchk 头部读取；用 --func 可显式指定，
@@ -792,6 +810,9 @@ fn run_bondprop(cmd: &BondpropCmds) -> Result<Report, String> {
             OrderCmds::Decom { atm1, atm2, filepath } => bondprop::decom(&service::load_mole(filepath)?, *atm1, *atm2),
         },
         BondpropCmds::Energy { atm1, atm2, decom, func, filepath } => bondprop::bond_energy(&service::load_mole(filepath)?, *atm1, *atm2, *decom, func.as_deref()),
+        BondpropCmds::Interaction { atm1, atm2, decom, func, filepath } => {
+            bondprop::interaction(&service::load_mole(filepath)?, *atm1, *atm2, *decom, func.as_deref())
+        }
     }
 }
 

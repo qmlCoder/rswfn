@@ -132,6 +132,12 @@ rswfn bondprop energy 1 2 C6H6_hf.fch --func hf
 # σ/π/δ/φ bond-energy components
 rswfn bondprop energy 1 2 C6H6.out --decom
 
+# Frozen Mulliken pair interaction M = E(A+B) - E(A) - E(B), not a BDE.
+# Restricted all-electron s/p/d/f, HF or built-in DFT. One-based atom indices.
+rswfn bondprop interaction 1 4 C2H4.out
+# Signed terms, populations, additive σ/π/δ/φ components and full pair matrix
+rswfn --json bondprop interaction 1 4 C2H4.out --func b3lyp --decom
+
 # Aromaticity (PISD): π bond order standard deviation, POCV (default) or MOCV
 rswfn moleprop aromacity C6H6.fch
 rswfn moleprop aromacity C6H6.fch --method mocv

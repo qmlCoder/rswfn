@@ -1,4 +1,11 @@
-//! 键能量的可加分解（闭壳层、杂化泛函）。
+//! 闭壳层键能量分析。
+//!
+//! [`Calculator::bond_energy`] 是扣除原子对角密度块的四项差；
+//! [`Calculator::bond_interaction_energy`] 是 Mulliken 冻结原子对的三项差。
+//! 两者的密度、核项及交换相关项约定不同，都不是解离能。
+
+mod interaction;
+pub use interaction::{InteractionDecomposition, InteractionEnergy};
 
 use std::collections::HashMap;
 

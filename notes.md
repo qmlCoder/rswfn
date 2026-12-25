@@ -1,5 +1,12 @@
 # 变更记录
 
+## 2026-12-24 Mulliken 键相互作用能及 MOCV 可加分解
+
+- `bondprop::energy::Calculator` 新增 `bond_interaction_energy`、`bond_interaction_energy_decom`。原有 `bond_energy` 及其分解保持不变。
+- 限制性闭壳层、全电子 s/p/d/f；总量为冻结三项差，半局域 XC 按原子归属并抵消。保留芯层、6D/10F 迹和所有混合项；输出核排斥、两向核吸引、库仑、加权精确交换、通道布居及 4×4 矩阵。
+- CLI 新增 `rswfn bondprop interaction 1 4 C2H4.out [--decom] [--func b3lyp]`，支持 `--json`。详见 `rswfn-api/docs/键相互作用能.typ` 与同名 PDF。
+- 测试覆盖三项差、交换比例、投影完备与横轴旋转、乙烯 6D 混合项、端点反转、7F/10F 非零 φ、非法输入及 CLI JSON。
+
 ## 2026-12-15 PISD 支持 MOCV 方法
 
 - `rswfn-api/src/props/moleprop/aromacity.rs`：`Calculator::PISD(rings, method)` 直接接受方法参数，
