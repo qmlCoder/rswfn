@@ -133,10 +133,13 @@ rswfn bondprop energy 1 2 C6H6_hf.fch --func hf
 rswfn bondprop energy 1 2 C6H6.out --decom
 
 # Frozen Mulliken pair interaction M = E(A+B) - E(A) - E(B), not a BDE.
-# Restricted all-electron s/p/d/f, HF or built-in DFT. One-based atom indices.
+# All-electron s/p/d/f, HF or built-in DFT. One-based atom indices.
 rswfn bondprop interaction 1 4 C2H4.out
 # Signed terms, populations, additive σ/π/δ/φ components and full pair matrix
 rswfn --json bondprop interaction 1 4 C2H4.out --func b3lyp --decom
+# Open shells: UHF/UKS (including unrestricted singlets) or high-spin shared
+# orbitals. No spin flag: occupations determine the same-spin exchange terms.
+rswfn bondprop interaction 1 2 C6H6_N.fch --decom
 
 # Aromaticity (PISD): π bond order standard deviation, POCV (default) or MOCV
 rswfn moleprop aromacity C6H6.fch

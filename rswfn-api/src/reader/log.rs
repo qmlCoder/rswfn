@@ -660,29 +660,10 @@ impl Reader for LogReader {
     }
 
     fn get_coefs(&self) -> Option<Coefs> {
-        let atoms = self.get_atoms();
-        let [nela, nelb] = atoms.neles;
-        let coefs = self.read_coefs();
-        if let Some(coefs) = coefs {
-            let (ato_atms, ato_shls, ato_syms, obt_engs, obt_syms, cmat) = coefs;
-            let nobt = obt_engs.len();
-            let mut obt_occs = vec![0.0; nobt];
-            if nela == nelb {
-                for i in 0..nela {
-                    obt_occs[i] = 2.0;
-                }
-            } else {
-                for i in 0..nela {
-                    obt_occs[i] = 1.0;
-                }
-                for i in 0..nelb {
-                    obt_occs[i + nobt / 2] = 1.0;
-                }
-            }
-            Some(Coefs::new_ref(ato_atms, ato_shls, ato_syms, obt_engs, &obt_occs, cmat))
-        } else {
-            None
-        }
+        let (ato_atms, ato_shls, ato_syms, obt_engs, _, cmat) = self.read_coefs().as_ref()?;
+        let unrestricted = cmat.ncols() == 2 * self.nobt;
+        let obt_occs = reader::gaussian_occupations(self.nobt, self.get_atoms().neles, unrestricted);
+        Some(Coefs::new_ref(ato_atms, ato_shls, ato_syms, obt_engs, &obt_occs, cmat))
     }
 }
 

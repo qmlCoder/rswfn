@@ -54,17 +54,22 @@ pub struct Calculator<'m> {
     pub func: Option<XcFunc>,
 }
 
-/// 解析泛函与基组
+/// 原有键能、π 电子能量等方法仍只支持闭壳层。
+pub(crate) fn prepare(mole: &Mole, func: Option<XcFunc>) -> Result<(Option<Mole>, XcFunc), String> {
+    if mole.is_open() {
+        return Err("仅支持闭壳层分子".to_string());
+    }
+    prepare_wavefunction(mole, func)
+}
+
+/// 解析泛函与基组；由调用方验证所需的自旋形式。
 ///
 /// - `func` 为 `Some`：直接使用，不再读来源文件（此时基组必须已在 `mole` 里）；
 /// - `func` 为 `None`：从 `mole` 的来源文件（log/out/fch/fchk）读取泛函，
 ///   必要时按文件里的基组名补出基组。
 ///
 /// 返回 `(可能替换后的分子, 泛函)`：只有从文件补出基组时才返回 `Some(mole)`。
-pub(crate) fn prepare(mole: &Mole, func: Option<XcFunc>) -> Result<(Option<Mole>, XcFunc), String> {
-    if mole.is_open() {
-        return Err("仅支持闭壳层分子".to_string());
-    }
+pub(crate) fn prepare_wavefunction(mole: &Mole, func: Option<XcFunc>) -> Result<(Option<Mole>, XcFunc), String> {
     if mole.coefs.is_none() {
         return Err("分子没有轨道系数".to_string());
     }

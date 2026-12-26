@@ -122,7 +122,7 @@ pub struct GauJob {
 /// - 任务类型由 `opt` / `freq` 关键词判断；
 /// - 泛函与基组分别借助 [`crate::rsxcs`]（泛函）与 [`crate::rsbse`]（基组）
 ///   支持的名单来识别：优先按 `泛函/基组` 形式拆分，否则在词元中逐个识别。
-///   泛函用 [`XcFunc::from_name`] 判断（自动忽略受限/非受限前缀 `R`/`U`），
+///   泛函用 [`XcFunc::from_name`] 判断（自动忽略 `RO`、`R`、`U` 前缀），
 ///   基组则与 [`crate::rsbse::supported_names`] 做归一化比较。
 pub fn parse_job(line: &str) -> Option<GauJob> {
     let line = line.trim();
@@ -211,13 +211,13 @@ fn is_basis_like(s: &str) -> bool {
     has_alpha(s) && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '(' | ')' | ',' | '+' | '*'))
 }
 
-/// 借助 [`XcFunc::from_name`] 识别泛函；自动去掉受限/非受限前缀 `R`/`U`
+/// 借助 [`XcFunc::from_name`] 识别泛函；自动去掉 `RO`、`R`、`U` 前缀
 fn recognize_functional(token: &str) -> Option<String> {
     let token = token.to_lowercase();
     if XcFunc::from_name(&token).is_some() {
         return Some(token);
     }
-    if let Some(rest) = token.strip_prefix('r').or_else(|| token.strip_prefix('u')) {
+    if let Some(rest) = token.strip_prefix("ro").or_else(|| token.strip_prefix('r')).or_else(|| token.strip_prefix('u')) {
         if XcFunc::from_name(rest).is_some() {
             return Some(rest.to_string());
         }
@@ -262,6 +262,13 @@ mod tests {
         assert_eq!(job.job_type, "energy");
         assert_eq!(job.functional.as_deref(), Some("b3lyp"));
         assert_eq!(super::basis_key(&job.basis_set.unwrap()), "631gd");
+    }
+
+    #[test]
+    fn parse_open_shell_methods() {
+        for (line, name) in [("SP ROHF 6-31G(d)", "hf"), ("#p ROB3LYP/6-31G(d)", "b3lyp"), ("SP UwB97XD 6-31G(d)", "wb97xd")] {
+            assert_eq!(parse_job(line).unwrap().functional.as_deref(), Some(name));
+        }
     }
 
     #[test]

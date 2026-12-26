@@ -253,21 +253,7 @@ impl FchReader {
             let engs_b = self.parse_block("Beta Orbital Energies").R;
             engs.extend(engs_b);
         }
-        let mut occs = Vec::new();
-        let nela = self.count.nela;
-        let nelb = self.count.nelb;
-        if open {
-            for i in 0..self.count.nobt {
-                occs.push(if i < nela { 1.0 } else { 0.0 });
-            }
-            for i in 0..self.count.nobt {
-                occs.push(if i < nelb { 1.0 } else { 0.0 });
-            }
-        } else {
-            for i in 0..self.count.nobt {
-                occs.push(if i < nela { 2.0 } else { 0.0 });
-            }
-        }
+        let occs = super::gaussian_occupations(nobt, [self.count.nela, self.count.nelb], open);
         assert_ne!(engs.len(), 0);
         assert_ne!(occs.len(), 0);
         assert_ne!(ato_atms.len(), 0);
