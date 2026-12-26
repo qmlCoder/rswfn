@@ -97,6 +97,30 @@ pub fn charge_number(charge: isize, multip: usize, total: usize) -> [usize; 2] {
     [nela as usize, nelb as usize]
 }
 
+/// Gaussian 的轨道按自旋块顺序存储，每块有 `norb` 列。
+/// 决定是否有独立 β 块的是系数表，而不是多重度（U 单重态、RO 高自旋）。
+fn gaussian_occupations(norb: usize, [na, nb]: [usize; 2], unrestricted: bool) -> Vec<f64> {
+    let mut occ = vec![0.; if unrestricted { 2 * norb } else { norb }];
+    let beta = if unrestricted { norb } else { 0 };
+    for i in 0..norb {
+        if i < na {
+            occ[i] += 1.;
+        }
+        if i < nb {
+            occ[beta + i] += 1.;
+        }
+    }
+    occ
+}
+
+#[test]
+fn gaussian_spin_blocks_are_not_determined_by_multiplicity() {
+    assert_eq!(gaussian_occupations(3, [2, 1], false), [2., 1., 0.]); // RO
+    assert_eq!(gaussian_occupations(3, [2, 1], true), [1., 1., 0., 1., 0., 0.]);
+    assert_eq!(gaussian_occupations(2, [1, 1], true), [1., 0., 1., 0.]); // U 单重态
+    assert_eq!(gaussian_occupations(2, [1, 1], false), [2., 0.]);
+}
+
 /// 支持的文件类型
 #[derive(Debug)]
 pub enum FileType {

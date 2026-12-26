@@ -1,4 +1,4 @@
-//! 闭壳层键能量分析。
+//! 闭壳层键能量分析与开/闭壳层键相互作用能。
 //!
 //! [`Calculator::bond_energy`] 是扣除原子对角密度块的四项差；
 //! [`Calculator::bond_interaction_energy`] 是 Mulliken 冻结原子对的三项差。

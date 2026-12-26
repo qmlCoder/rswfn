@@ -132,6 +132,10 @@ pub fn interaction(mole: &Mole, atm1: usize, atm2: usize, decom: bool, func: Opt
     }
     report.tables.push(terms);
     report.notes.push("M = E(A+B) − E(A) − E(B)；冻结母体密度，负值表示稳定化，不是解离能。".into());
+    if mole.coefs().obt_occs.contains(&1.) {
+        let [na, nb] = mole.atoms().neles;
+        report.notes.push(format!("母体 α/β 电子数：{na}/{nb}。静电和布居取总密度，精确交换仅计同自旋。"));
+    }
     if let Some(p) = parts {
         let totals = p.components();
         let exchange = p.exchange_components();

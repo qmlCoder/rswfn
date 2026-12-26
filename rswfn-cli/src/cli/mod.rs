@@ -244,7 +244,8 @@ enum BondpropCmds {
     Order(OrderCmds),
     /// 键相互作用能（Mulliken 冻结原子对，非解离能）
     ///
-    /// 限制性闭壳层、全电子 s/p/d/f；保留静电和泛函加权精确交换。
+    /// 支持闭壳层、UHF/UKS 及高自旋共用轨道，全电子 s/p/d/f。
+    /// 静电使用总密度，精确交换只计同自旋。
     /// 与 energy 子命令的密度扣除四项差不同。
     Interaction {
         /// 原子 A 序号（从 1 开始）

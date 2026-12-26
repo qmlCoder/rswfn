@@ -9,7 +9,7 @@ use super::Calculator;
 use crate::base::{Mole, Stm, Vec3};
 use crate::datas::btrans;
 use crate::maths;
-use crate::props::moleprop::energy::prepare;
+use crate::props::moleprop::energy::prepare_wavefunction;
 use crate::props::orbtprop::mocv::{self, MocvDest, OrderDType};
 use crate::qmcal::ks;
 use crate::rsint::{Engine, RsInt};
@@ -138,8 +138,33 @@ fn weights(population: [f64; 4]) -> Result<[f64; 4], String> {
     Ok(population.map(|n| n / sum))
 }
 
+/// 校验总占据并给出自旋密度 Δ = Dα − Dβ 的带符号占据数。受限闭壳层返回 None。
+/// 按实际占据选择轨道，不假定占据轨道连续，也不以多重度或 AO 数猜测自旋块宽度。
+fn spin_occupations(occ: &[f64], nao: usize, [na, nb]: [usize; 2]) -> Result<Option<Vec<f64>>, String> {
+    if occ.iter().any(|&x| x != 0. && x != 1. && x != 2.) {
+        return Err("键相互作用能仅支持整数占据数 0、1、2".into());
+    }
+    let doubles = occ.iter().filter(|&&x| x == 2.).count();
+    let singles = occ.iter().filter(|&&x| x == 1.).count();
+    if doubles > 0 || singles == 0 || (nb == 0 && occ.len() <= nao) {
+        // 共用空间轨道：双占据对 Δ 没有贡献，单占据为高自旋 α。
+        if occ.len() > nao || doubles != nb || doubles + singles != na {
+            return Err("共用空间轨道的占据数与 α/β 电子数不符".into());
+        }
+        return Ok((singles != 0).then(|| occ.iter().map(|&x| if x == 1. { 1. } else { 0. }).collect()));
+    }
+    // UHF/UKS（包括非限制性单重态）：两组等宽的 α | β 轨道，允许每组少于 nao 列。
+    let (alpha, beta) = occ.split_at(occ.len() / 2);
+    let nocc = |block: &[f64]| block.iter().filter(|&&x| x == 1.).count();
+    if alpha.len() != beta.len() || alpha.len() > nao || nocc(alpha) != na || nocc(beta) != nb {
+        return Err("非限制性轨道必须按 α、β 等宽排列，且占据数与两种自旋的电子数相符".into());
+    }
+    Ok(Some(alpha.iter().copied().chain(beta.iter().map(|x| -x)).collect()))
+}
+
 struct Pair<'m> {
     mole: &'m Mole,
+    spin: Option<Mat>,
     atoms: [usize; 2],
     engine: Engine<'m>,
     engine_lr: Option<Engine<'m>>,
@@ -162,9 +187,6 @@ impl<'m> Pair<'m> {
         }
 
         let coefs = mole.coefs();
-        if coefs.obt_occs.iter().any(|&x| x != 0. && x != 2.) {
-            return Err("键相互作用能要求限制性闭壳层轨道（占据数为 0 或 2）".into());
-        }
         let shells = &mole.basis().shls;
         if shells.shls.iter().any(|sh| sh.ang > 3) {
             return Err("键相互作用能目前仅支持 s/p/d/f 基函数".into());
@@ -173,13 +195,18 @@ impl<'m> Pair<'m> {
         if c.ncols() != coefs.obt_occs.len() || c.nrows() != mole.basis().atos().len("raw") || coefs.coef_raw().atms != mole.basis().atos().atms("raw") {
             return Err("基组、轨道系数或占据数的维度或原子顺序不一致".into());
         }
+        let (w_full, w_lr) = func.exchange_weights();
+        // 纯泛函也要校验自旋占据，但不需要 Δ 及其双电子积分。
+        let spin = spin_occupations(&coefs.obt_occs, c.nrows(), atoms.neles)?
+            .filter(|_| w_full != 0. || w_lr != 0.)
+            .map(|occ| maths::calc_dmat(c, &occ));
         let ints = RsInt::new(mole);
         let [_, _, va] = ints.mat1e_atms(&[a], [0, 0, 1], "raw");
         let [_, _, vb] = ints.mat1e_atms(&[b], [0, 0, 1], "raw");
-        let (w_full, w_lr) = func.exchange_weights();
         let engine_lr = func.range_separation_omega().map(|omega| Engine::new_with_omega(mole, ks::SCREEN, ks::MAX_MEM, omega));
         Ok(Self {
             mole,
+            spin,
             atoms: [a, b],
             engine: Engine::new(mole, ks::SCREEN, ks::MAX_MEM),
             engine_lr,
@@ -191,30 +218,44 @@ impl<'m> Pair<'m> {
         })
     }
 
-    fn total(&self) -> Result<InteractionEnergy, String> {
-        // 直接按两个 AO 各自归属计算，独立于下方的逐壳投影。
-        let d = self.mole.coefs().get_dmat("raw", self.mole);
+    // 直接按两个 AO 各自归属计算，独立于下方的逐壳投影。
+    fn atom_parts(&self, d: &Mat) -> [Mat; 2] {
         let centers = &self.mole.coefs().coef_raw().atms;
-        let [da, db] = self.atoms.map(|atom| {
+        self.atoms.map(|atom| {
             Mat::from_shape_fn(d.dim(), |(i, j)| {
                 let count = (centers[i] == atom) as u8 + (centers[j] == atom) as u8;
                 0.5 * f64::from(count) * d[[i, j]]
             })
-        });
-        let (j, k) = self.engine.jk(&db);
-        let kex = match &self.engine_lr {
-            Some(e) => {
-                let (_, klr) = e.jk(&db);
-                &k * self.w_full + &klr * self.w_lr
-            }
-            None => &k * self.w_full,
-        };
+        })
+    }
+
+    // J 始终取全程；Kx 对总密度与自旋密度使用同一套全程/长程系数。
+    fn jk(&self, d: &Mat) -> (Mat, Mat) {
+        let (j, mut k) = self.engine.jk(d);
+        k *= self.w_full;
+        if let Some(lr) = &self.engine_lr {
+            let (_, klr) = lr.jk(d);
+            k.scaled_add(self.w_lr, &klr);
+        }
+        (j, k)
+    }
+
+    fn total(&self) -> Result<InteractionEnergy, String> {
+        let [da, db] = self.atom_parts(self.mole.coefs().get_dmat("raw", self.mole));
+        let (j, kex) = self.jk(&db);
+        // −Σ_s <D_As,Kx(D_Bs)> = −½(<D_A,Kx(D_B)> + <Δ_A,Kx(Δ_B)>)。
+        // 后一项消去异自旋交换；核吸引和库仑仅用总密度。
+        let mut exchange = -0.5 * contract(&da, &kex);
+        if let Some(spin) = &self.spin {
+            let [sa, sb] = self.atom_parts(spin);
+            exchange -= 0.5 * contract(&sa, &self.jk(&sb).1);
+        }
         let energy = InteractionEnergy {
             nuclear: self.nuclear,
             electrons_a_nucleus_b: contract(&da, &self.vb),
             electrons_b_nucleus_a: contract(&db, &self.va),
             coulomb: contract(&da, &j),
-            exchange: -0.5 * contract(&da, &kex),
+            exchange,
         };
         if !energy.total().is_finite() {
             return Err("键相互作用能非有限，请检查轨道及基组".into());
@@ -222,11 +263,10 @@ impl<'m> Pair<'m> {
         Ok(energy)
     }
 
-    fn channels(&self) -> [[Mat; 4]; 2] {
+    fn channels(&self, d: &Mat) -> [[Mat; 4]; 2] {
         let [a, b] = self.atoms;
         let axes = frame(self.mole.atoms().vec(a, b));
         let sh = &self.mole.basis().shls;
-        let d = self.mole.coefs().get_dmat("raw", self.mole);
         let mut cache = HashMap::new();
         self.atoms.map(|atom| {
             let mut parts = array::from_fn(|_| Mat::zeros(d.dim()));
@@ -246,7 +286,7 @@ impl<'m> Pair<'m> {
 
     fn decompose(&self) -> Result<InteractionDecomposition, String> {
         let energy = self.total()?;
-        let [da, db] = self.channels();
+        let [da, db] = self.channels(self.mole.coefs().get_dmat("raw", self.mole));
         let s = RsInt::new(self.mole).smat("raw");
         let population_a = da.each_ref().map(|d| contract(d, &s));
         let population_b = db.each_ref().map(|d| contract(d, &s));
@@ -260,14 +300,7 @@ impl<'m> Pair<'m> {
             if dh.iter().all(|&x| x == 0.) {
                 continue;
             }
-            let (j, k) = self.engine.jk(dh);
-            let kex = match &self.engine_lr {
-                Some(e) => {
-                    let (_, klr) = e.jk(dh);
-                    &k * self.w_full + &klr * self.w_lr
-                }
-                None => &k * self.w_full,
-            };
+            let (j, kex) = self.jk(dh);
             for (g, dg) in da.iter().enumerate() {
                 matrix[g][h] = InteractionEnergy {
                     nuclear: self.nuclear * wa[g] * wb[h],
@@ -276,6 +309,19 @@ impl<'m> Pair<'m> {
                     coulomb: contract(dg, &j),
                     exchange: -0.5 * contract(dg, &kex),
                 };
+            }
+        }
+        // 与总密度独立遍历：即使某一通道的 α、β 之和为零，差也未必为零。
+        if let Some(spin) = &self.spin {
+            let [sa, sb] = self.channels(spin);
+            for (h, sh) in sb.iter().enumerate() {
+                if sh.iter().all(|&x| x == 0.) {
+                    continue;
+                }
+                let (_, kex) = self.jk(sh);
+                for (g, sg) in sa.iter().enumerate() {
+                    matrix[g][h].exchange -= 0.5 * contract(sg, &kex);
+                }
             }
         }
         let result = InteractionDecomposition {
@@ -295,12 +341,13 @@ impl<'m> Pair<'m> {
 impl Calculator<'_> {
     /// Mulliken 键相互作用能 `M = E(A+B) − E(A) − E(B)`（0 基原子序号，Hartree）。
     ///
-    /// 固定母体闭壳层密度，`D_A = (P_A D + D P_Aᵀ)/2`。动能与按原子归属的
+    /// 固定母体密度，`D_A = (P_A D + D P_Aᵀ)/2`。开壳层按同自旋计算交换，
+    /// 支持 α | β 等宽的 UHF/UKS 和共用空间轨道的高自旋整数占据。动能与按原子归属的
     /// 半局域 XC 在三项差中抵消，保留核排斥、两向核吸引、库仑和精确交换。
     /// 不做片段自洽，不是键解离能。仅适用于全电子 s/p/d/f 和 HF 或 rsxcs 支持的泛函。
     pub fn bond_interaction_energy(&self, a: usize, b: usize) -> Result<InteractionEnergy, String> {
         self.check_atoms(a, b)?;
-        let (owned, func) = prepare(self.mole, self.func)?;
+        let (owned, func) = prepare_wavefunction(self.mole, self.func)?;
         Pair::new(owned.as_ref().unwrap_or(self.mole), func, a, b)?.total()
     }
 
@@ -310,7 +357,7 @@ impl Calculator<'_> {
     /// 总布居非正或近零则报错。分解只是一种可加的归属约定，不是独立断键能。
     pub fn bond_interaction_energy_decom(&self, a: usize, b: usize) -> Result<InteractionDecomposition, String> {
         self.check_atoms(a, b)?;
-        let (owned, func) = prepare(self.mole, self.func)?;
+        let (owned, func) = prepare_wavefunction(self.mole, self.func)?;
         Pair::new(owned.as_ref().unwrap_or(self.mole), func, a, b)?.decompose()
     }
 }

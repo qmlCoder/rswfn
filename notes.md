@@ -1,5 +1,12 @@
 # 变更记录
 
+## 2026-12-26 Mulliken 键相互作用能支持开壳层
+
+- `bond_interaction_energy`、`bond_interaction_energy_decom` 和 `bondprop interaction [--decom]` 支持 UHF/UKS（含非限制性单重态）及共用空间轨道的高自旋整数占据。原 `bondprop energy` 和 `moleprop pi-energy` 不切换到开壳层算法。
+- 按总密度 D 计算静电、布居和核权重，自旋密度 Δ = Dα − Dβ 与 D 做相同的原子及 σ/π/δ/φ 投影。精确交换只计同自旋，保留 rsxcs 的全程及长程权重。受限闭壳层与纯泛函省去 Δ 收缩。
+- Gaussian fch/fchk、log/out 根据系数表而非多重度区分 α/β 双块与共用轨道，修正 RO 单占及 U 单重态的占据数，支持作业行 `RO` 前缀。CLI 显示母体 α/β 电子数。
+- 增加独立 α/β 三项差、闭壳层极限、异自旋交换为零、非连续占据、端点互换、RO/U 等价、非法占据与苯负离子 CLI 回归。更新两份 README 和 `rswfn-api/docs/键相互作用能.typ`、PDF。
+
 ## 2026-12-26 发布 rsxcs v0.3.0 与 rswfn-api v0.4.0 到 crates.io
 
 - `rswfn-api` 依赖的 `rsxcs` 从 GitHub git 依赖改为 crates.io `0.3`：cargo 打包会剥离 git

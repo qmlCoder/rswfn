@@ -24,3 +24,16 @@ fn interaction_reports_total_and_optional_channels() {
     }
     assert!(!run(&["--func", "not-a-functional"]).status.success());
 }
+
+#[test]
+fn radical_anion_uses_ub3lyp_from_fch() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../moles/C6H6_N.fch");
+    let out = Command::new(env!("CARGO_BIN_EXE_rswfn")).args(["--json", "bondprop", "interaction", "1", "2", path, "--decom"]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(doc["notes"].as_array().unwrap().iter().any(|note| note.as_str().unwrap().contains("22/21")));
+    let value = |table: usize, row: usize, col: usize| doc["tables"][table]["rows"][row][col].as_str().unwrap().parse::<f64>().unwrap();
+    assert!((value(0, 5, 1) + 0.452122307468).abs() < 1e-9);
+    assert!((value(0, 4, 1) + 0.100811295594).abs() < 1e-9);
+    assert!((value(1, 1, 5) + 0.116918379854).abs() < 1e-9);
+}

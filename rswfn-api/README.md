@@ -73,10 +73,14 @@ fn main() {
 For a **frozen Mulliken pair interaction** (not a dissociation energy), use
 `bond_interaction_energy` for the five signed terms, or
 `bond_interaction_energy_decom` for the same total and its additive local-axis
-channels. Indices are zero-based, energies in Hartree. The calculation is for
-restricted all-electron s/p/d/f wavefunctions with HF or a built-in functional.
-Unlike `bond_energy`, the three-term difference includes nuclear repulsion and
-assigns semilocal XC to the atoms, not the pair.
+channels. Indices are zero-based, energies in Hartree. Both methods accept real,
+all-electron s/p/d/f wavefunctions with HF or a built-in functional: restricted
+closed shells, UHF/UKS (equal-width α then β blocks, including broken-symmetry
+singlets), and high-spin shared spatial orbitals (0/1/2 occupations, unpaired α).
+Electrostatics and populations use the total density; exact exchange couples
+only equal spins, including for range-separated hybrids. Unlike `bond_energy`,
+the three-term difference includes nuclear repulsion and assigns semilocal XC
+to the atoms, not the pair.
 
 ```rust
 use rswfn_api::{base::Mole, props::bondprop::energy::Calculator};
