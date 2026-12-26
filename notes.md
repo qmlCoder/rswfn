@@ -1,5 +1,114 @@
 # 变更记录
 
+## 2026-12-26 发布 rsxcs v0.3.0 与 rswfn-api v0.4.0 到 crates.io
+
+- `rswfn-api` 依赖的 `rsxcs` 从 GitHub git 依赖改为 crates.io `0.3`：cargo 打包会剥离 git
+  依赖并要求版本号，必须先发布 `rsxcs 0.3.0`。`rsxcs` 仓库（克隆在 `E:\code\rsxcs`）做了
+  三处发布准备，提交为 `e62a3a4` 并推送到 GitHub `main`（tag `v0.3.0`）：
+  - 版本 `0.2.0 → 0.3.0`（完整 c2rust libxc 7.1.2 后端，打包 4.3 MiB）。
+  - 删除未使用的 `f128` 依赖（`src/lib.rs` 的 `extern crate f128;` 与 8 个生成文件里的
+    `use ::f128;`），Windows/MSVC 不再需要 `[patch.crates-io] f128` stub。
+  - crates.io 限制单 crate 最多 300 个 feature（原表 1423 个），仅 crates.io 发布包裁剪为
+    rswfn 所需 10 个泛函/辅助 feature 及其传递依赖共 16 个（+ `default`/`all`）；
+    GitHub 仓库保留完整 feature 表，并在 `Cargo.toml` 加注释说明发布包的裁剪。
+- rswfn 根 `Cargo.toml`：版本 `0.3.0 → 0.4.0`；`rsxcs` 改为
+  `{ version = "0.3", default-features = false, features = [...] }`；删除不再需要的
+  `[patch.crates-io] f128` 与 `[workspace] exclude = ["vendor/f128"]`（`vendor/f128`
+  目录仍在磁盘上，可删）；`Cargo.lock` 同步为 registry `rsxcs 0.3.0`。
+- 本次 0.4.0 内容：泛函接口改为 5 个常用 DFT 泛函（B3LYP/PBE0/M06-L/M06-2X/wB97XD，
+  XcFunc 封闭枚举）、支持 range-separated hybrid 与 meta-GGA `τ/vτ`、rsxcs 只启用必要
+  features；对库使用者是破坏性变更，故 0.3 → 0.4 走 minor。
+- 流程：`cargo publish --manifest-path E:/code/rsxcs/Cargo.toml --allow-dirty`，再在
+  仓库根 `cargo publish -p rswfn-api --allow-dirty`。本次终端可直连 crates.io，无需代理
+  （git 的全局 GitHub 代理仍指向已关闭的 10808）。
+- 验证：`cargo test --workspace` 全部通过；`cargo publish --dry-run` 通过；发布后
+  crates.io 显示 `rsxcs 0.3.0` 与 `rswfn-api 0.4.0`。
+- 已把 rswfn 本轮改动提交并推送到 GitHub `main`；`vendor/f128`（已不再需要）与仓库根
+  的 `键相互作用能.pdf` 未提交。
+- 未同步更新 `rswfn-cli` 的安装文档/README 版本示例（那是二进制 Release/OSS 发布的事）。
+
+## 2026-12-26 rsxcs 只启用必要 features
+
+- 根 `Cargo.toml` 的 `rsxcs` 依赖从 `features = ["all"]` 改为只启用当前 5 个泛函所需的分量 feature：`hyb_gga_xc_b3lyp`（B3LYP，自动带入 `gga_c_lyp` / `gga_x_b88` / `lda_c_vwn_rpa` / `lda_x`）、`hyb_gga_xc_pbeh`（PBE0，自动带入 `gga_c_pbe` / `gga_x_pbe`）、`mgga_x_m06_l` + `mgga_c_m06_l`（M06-L）、`hyb_mgga_x_m06_2x` + `mgga_c_m06_2x`（M06-2X）、`hyb_gga_xc_wb97x_d`（wB97XD）。
+- 额外启用 3 个 rsxcs 侧必需的 feature：`lda_c_pw_mod`（`mgga_c_m06l_init` 内部会初始化 `XC_LDA_C_PW_MOD` 辅助泛函，rsxcs 未在 `mgga_c_m06_l` / `mgga_c_m06_2x` 的 feature 依赖中声明；缺失时辅助 `func_aux.info` 为空，析构会 panic）、`mgga_x_br89` 与 `mgga_x_mbrxc_bg`（rsxcs 无条件编译的 `special_functions.rs` 引用 `xc_mgga_x_br89_get_x` / `xc_mgga_x_mbrxc_get_x`，不启用会链接失败）。
+- 代码不依赖 `Xc::all_names()` / `all_ids()`，元数据只由这 5 个泛函的分量初始化。
+- 文档同步改为“只启用必要 features”（不再启用 `all`）。
+- 验证：`cargo test --workspace` 全部通过（含 wB97XD range-separated 与 M06-L/M06-2X 分量）。
+
+## 2026-12-26 泛函接口改为常用 DFT 泛函（含 wB97XD range-separated）
+
+- `rswfn-api/src/rsxcs/mod.rs`：去掉对外暴露的 libxc/rsxcs 短名与 702 个全量枚举、`x+y` 组合解析；`XcFunc` 改为封闭枚举 `HF | B3LYP | PBE0 | M06L | M062X | WB97XD`，`from_name` 只接受常用名与别名（忽略大小写/连字符/下划线）。内部仍映射到 libxc 分量：B3LYP=`hyb_gga_xc_b3lyp`，PBE0=`hyb_gga_xc_pbeh`，M06-L=`mgga_x_m06_l`+`mgga_c_m06_l`，M06-2X=`hyb_mgga_x_m06_2x`+`mgga_c_m06_2x`，wB97XD=`hyb_gga_xc_wb97x_d`。`supported()` / `supported_names()` / `func_infos()` 只返回这 5 个；`name()` 返回静态规范名（`B3LYP`、`PBE0`、`M06-L`、`M06-2X`、`wB97XD`）。
+- 新增 `XcFunc::exchange_weights() -> (w_full, w_lr)`：精确交换算符为 `w_full * (1/r12) + w_lr * erf(ω r12)/r12`。全局杂化返回 `(cam_alpha, 0)`；range-separated 按 libxc CAM 约定返回 `(cam_alpha + cam_beta, -cam_beta)`（wB97XD：`α=1, β≈-0.778, ω=0.2`，即 `K_ex = 0.222 K_full + 0.778 K_erf`）。`range_separation_omega()` 在需要 erf 积分时返回 ω。
+- `rswfn-api/src/rsint/engine.rs`：`Engine::new_with_omega` 把 libcint 的 `env[PTR_RANGE_OMEGA]` 设为 `ω>0`，计算 `erf(ω r12)/r12` 长程双电子积分（J 也带衰减，调用方只取其 K）。
+- `qmcal/ks.rs`：移除 range-separated 拒绝；RKS/UKS 在需要时构建第二套 omega 引擎，得到加权 `K_ex = w_full K_full + w_lr K_lr`；新增 `rks_ele_eng_kex` / `uks_ele_eng_kex`，Fock 与能量均使用加权精确交换矩阵。
+- `qmcal/lks.rs`、`qmcal/pi-ks.rs`：同样构建 omega 引擎的 π-π/σ 交换积分并与全程 K 加权（π-KS 的 `PiSetup` 新增 `emat_lr`、`v_k_sig_lr_a/b` 与 `w_full/w_lr`）；去掉 range-separated 拒绝。
+- `props/moleprop/energy.rs`：能量分解对 π/σ 密度同样构造加权 `K_ex`，移除 range-separated 拒绝。`props/bondprop/energy.rs` 与 `energy/interaction.rs`：保存可选 omega 引擎与权重，交换项改用加权 `K_ex`。
+- CLI：`qmcal dft list-funcs` 只列出 5 个常用泛函（名称/家族/精确交换/说明）；`dft`/`lks`/`pi-ks` 去掉 range-separated 拒绝；未知泛函提示列出 5 个名称；显示名不再强制大写（保留 `wB97XD` 写法）；帮助文本更新。
+- 文档：重写 `密度泛函.md`；更新 `KS计算方法.typ`、`pi电子能量.typ/.md`、`能量分解接口.typ`、`键能量.typ`、`键相互作用能.typ`、`rswfn-api/README.md`、`rswfn-cli/README.md`，并重新编译相关 PDF。
+- 测试：`rsxcs` 单测改为 5 个泛函（含 wB97XD 元数据与 `exchange_weights`、拒绝旧 libxc 短名）；`qmcalc` 的 meta-GGA 用例改用 M06-L，新增 `test_range_separated_wb97xd`（erf 交换积分、RKS 收敛、UKS/RKS 闭壳层一致）；`interaction` 的纯泛函用例改用 M06-L。wB97XD 为 XC+精确交换部分，不含经验色散 D2 修正。
+
+## 2026-12-26 XcFunc 支持多分量组合泛函
+
+- `rswfn-api/src/rsxcs/mod.rs`：`XcFunc` 新增 `Combined(XcCombo)` 分支；`XcCombo` 保存最多 4 个升序去重的 libxc 分量编号（`from_ids` / `ids`）。`from_name` 支持预设组合短名与任意 `x+y` 显式组合（如 `mgga_x_m06_l+mgga_c_m06_l`）；新增 `components()`、`is_combined()`、`family()`，`exact_x()` / `cam_alpha()` / `cam_beta()` 为各分量之和，`cam_omega()` 取首个非零分量，`is_hybrid()` / `needs_tau()` 为任一分量真值。`name()` 返回 `String`（组合返回预设短名或 `+` 连接的分量名）。
+- 预设 18 个 M 系列多分量组合：`m06_l`（M06-L）、`m06`、`m06_2x`（M06-2X）、`m06_hf`、`m06_sx`、`m05`、`m05_2x`、`m08_hx`、`m08_so`、`m11`、`m11_l`、`mn15`、`mn15_l`、`revm06`、`revm06_l`、`revm11`、`pi_m06_2x`、`pi_m06_2x_dl`。名称归一化后高斯写法 `m06l`、`m06-2x` 等直接可用。
+- `RsXcs::run` / `run_spin`：对组合逐一求值并逐项累加 `exc / vrho / vsigma / vtau`（UKS 8 项输出），需要 `τ` 时返回累加后的 `vτ`。
+- `ExternalFunc` 的 `id: u32` 改为 `ids: Vec<u32>` 并新增 `is_combined()`；`external_funcs()` 现在同时返回 702 个独立 libxc 编号与 18 个预设组合。新增 `combined()` / `combined_names()`；`supported()` / `supported_names()` 仍只含 702 个单编号。
+- CLI：`qmcal dft list-funcs` 列出 702 个独立编号 + 18 个组合（ID 列以 `+` 连接分量编号）；`qmcal dft/lks/pi-ks` 帮助文本补充组合用法。
+- 文档：更新 `密度泛函.md`、`KS计算方法.typ`、`pi电子能量.typ/.md`、`rswfn-api/README.md`、`rswfn-cli/README.md`，并重新编译相关 PDF。
+- 测试：新增 `rsxcs::tests::multi_component_combinations`（别名/`x+y` 解析、元数据、非法输入、RKS/UKS 组合求和一致性、外部清单包含组合）；既有有限差分与自旋一致性测试加入 `m06_l` / `m06_2x`。CLI 实测 `m06-2x`、`m06l` 在 C2H4/6-31G(d,p) 上 SCF 收敛。
+
+## 2026-12-26 切换到 rsxcs GitHub 完整 c2rust libxc 后端
+
+- 依赖改为 GitHub `https://github.com/qmlCoder/rsxcs` 的 `main` 完整 c2rust libxc 7.1.2 后端：
+  `rsxcs = { git = "https://github.com/qmlCoder/rsxcs", default-features = false, features = ["all"] }`，
+  锁文件 commit `1d3261c30de940683d34c90862b7a403d2491c9c`。上一条记录的 `rsxcs 0.2.0`（crates.io 安全子集 22 个泛函）为阶段性状态，现已升级到完整目录（702 个独立编号 / 712 个注册名）。
+- `Cargo.toml`：`clap` 由 `4.6.x` 降到 `~4.5`（锁 `4.5.51`），因 `c2rust-bitfields-derive 0.22.1` 精确锁定 `proc-macro2 =1.0.103`，与 4.6 的 `^1.0.106` 冲突；新增 workspace 依赖 `cc = "1"`；`[workspace] exclude = ["vendor/f128"]` 并 `[patch.crates-io] f128 = { path = "vendor/f128" }`；`[profile.dev] debug = 0` 避免大体积 c2rust 源码触发 LLVM DWARF 栈溢出。
+- Windows/MSVC 构建适配：
+  - `vendor/f128/` 空 stub（原 `f128 0.2.9` 编译 C 代码需 MSVC 缺失的 `quadmath.h`；rsxcs 生成代码只有未使用的 `use ::f128;`，无实际符号引用）。
+  - `rswfn-api/build.rs` + `rswfn-api/src/c2rust_shims.c`：补 `stderr`（`.CRT$XCU` 初始化到 `__acrt_iob_func(2)`）、`strcasecmp`/`strncasecmp`、空 `backtrace`/`backtrace_symbols_fd`，并链接 `legacy_stdio_definitions`（提供 `fprintf`/`printf`/`sprintf`/`sscanf`）。
+- `rswfn-api/src/rsxcs/`：适配新 `Xc::new` / `Xc::from_name` / `Xc::eval(rho, sigma, lapl, tau, Order)` API（spin 在构造时指定）。`LazyLock<Registry>` 用 `Xc::all_names()` + `from_name` 枚举完整目录：702 个唯一 ID、702 个规范短名（712 个注册名中的其余记为别名）；同 ID 取排序后第一个短名为规范名，手动补充 `b3lyp -> 402`、`pbe0/pbeh/pbe1pbe -> 406`。注意新 `Xc::name()` 返回 libxc 长描述而非短名。
+- `ExternalFunc` 字段改为 `id, name, aliases, family, hybrid, cam_alpha, cam_beta, cam_omega`；新增 `cam_alpha()` / `cam_beta()` / `cam_omega()` / `is_range_separated()`；`needs_tau()` 按 `family == Mgga`；`exact_x()`：HF=1，杂化返回 `cam_alpha`，否则 0。
+- `rsxcs.rs` 重写为新 `eval` 后端（串行求值，`Xc` 含裸指针未实现 Send/Sync）；meta-GGA 暂按零 Laplacian 向量传入（格点路径未计算 `∇²ρ`，避免依赖 Laplacian 的泛函空指针风险；M06/TPSS 等不依赖）。
+- M06-L / M06-2X 在 libxc 7.1.2 中是分量形式：`mgga_x_m06_l` + `mgga_c_m06_l`、`hyb_mgga_x_m06_2x` + `mgga_c_m06_2x`，没有单一复合短名。
+- range-separated 杂化：`ks.rs` / `lks.rs` 入口 `assert!` 拒绝，`pi-ks.rs` 的 `build_setup` 返回 `Err`，`props/moleprop/energy.rs` 的 `prepare` 返回错误；CLI `dft_with` / `lks_with` / `pi_ks_func` 提前返回中文错误。
+- CLI：`qmcal dft list-funcs` 列出 702 个独立编号（含别名、家族、精确交换；range-separated 显示 `α/β/ω`）；未知泛函错误改为指向 `qmcal dft list-funcs`，不再打印全部名字。
+- 文档：更新 `密度泛函.md`、`KS计算方法.typ`、`pi电子能量.typ/.md`、`键能量.typ`、`键相互作用能.typ`、`能量分解接口.typ`、`rswfn-api/README.md`、`rswfn-cli/README.md`，并重新编译相关 PDF。
+- 测试：`rsxcs` 单测遍历全部 702 个 ID 验证 RKS/UKS 有限求值；`qmcalc`、`pi_ks`、`energy`、`interaction`、CLI 测试全部通过。
+
+## 2026-12-26 移除内置泛函，全部改为外部 rsxcs 0.2.0
+
+- `rswfn-api/src/rsxcs/`：删除内置泛函实现（`XcComponent`、`RksEval`、`UksEval`、`eval_rks`/`eval_uks`、`vwn3.rs`）。`XcFunc` 只保留 `HF` 与 `External(u32)`（libxc 编号）；`supported()` / `supported_names()` / `external_funcs()` 直接映射 `rsxcs::Functional::ALL` 的全部 22 个泛函。`from_name` 支持 libxc 短名及别名 `b3lyp` → `hyb_gga_xc_b3lyp`、`pbe0`/`pbeh`/`pbe1pbe` → `hyb_gga_xc_pbeh`，保留 `XcFunc::B3LYP` / `XcFunc::PBE0` 常量；旧复合名 `svwn5`/`blyp`/`bp86`/`pbe` 不再接受。
+- `rsxcs.rs`：重写为统一外部后端，按 4096 点分块用 rayon 并行求值；覆盖 LDA / GGA / meta-GGA / 杂化 GGA，自动决定是否需要 `sigma`、`tau`，返回 `(exc, vrho, vsigma, vtau)`。B3LYP 改为 libxc 的 `hyb_gga_xc_b3lyp`（VWN-RPA 局部相关，不再有旧 VWN3 修正），精确交换系数仍按 0.20 / 0.25 传入 KS。
+- `qmcal/ks.rs`、`lks.rs`、`pi-ks.rs`：为 `mgga_x_tpss` 增加动能密度 `τ` 与势 `vτ` 支持：`rks_rho_eao`/`uks_rho_eao` 新增 `with_tau` 参数，`RksRho.tau`、`UksRho.tau_a/tau_b` 保存 `τ`；XC 矩阵增加 `½ Σ w vτ ∇χ_i·∇χ_j` 项；π-KS 冻结 σ 背景同时累计 `τ_σ`。`RsXcs::run`/`run_spin` 签名增加 `τ` 输入并返回 `vτ`。
+- 能量分解与键相互作用：适配 `RsXcs` 新签名；`bondprop` 的键相互作用能移除对 `XcFunc::External` 的拒绝（现在所有 DFT 泛函都是外部泛函）；`reader/gjf.rs` 的泛函名允许下划线（libxc 短名）。
+- CLI：`qmcal dft list-funcs` 只列 `rsxcs` 的 22 个泛函（含编号、别名、家族、类型、说明）；`qmcal dft/lks` 帮助文本改为 libxc 短名 + `b3lyp`/`pbe0` 别名。
+- 文档：更新 `rswfn-api/docs/密度泛函.md`、`KS计算方法.typ`、`pi电子能量.typ/.md`、`键能量.typ`、`键相互作用能.typ`、`能量分解接口.typ`、`rswfn-api/README.md`、`rswfn-cli/README.md`，并重新编译相关 PDF。
+- 测试：`rsxcs` 单测覆盖全部 22 个泛函、别名解析、meta-GGA 的 `τ`/`vτ` 有限差分及自旋闭壳层一致性；`qmcalc` 新增 `test_meta_gga_rks_uks_and_xcmat_gradient`（数值验证含 `vτ` 的 XC 矩阵与 RKS/UKS 一致性）；`interaction`、`energy`、`pi_ks`、CLI 既有测试均通过。
+
+## 2026-12-25 把 moles 样例目录移回工作空间根目录
+
+- 将 `rswfn-api/moles/` 整体移到工作空间根 `moles/`（示例分子数据供库与 CLI 示例共用，
+  从仓库根目录运行命令时直接写 `moles/...`）。
+- 同步引用：`rswfn-api` 单元/集成测试的 `moles/...` 改为 `../moles/...`
+  （`src/base/basis.rs`、`src/rsint/engine.rs`、`tests/*.rs`）；`src/reader/log.rs` 与
+  `rswfn-cli/tests/interaction.rs` 的 `CARGO_MANIFEST_DIR` 拼接改为 `/../moles/...`；
+  `rswfn-cli/src/cli/viewer.rs` 测试改为 `../moles/C6H6.fch`（此前因路径不存在被跳过，
+  现在实际运行）；`rswfn-cli/src/dev.rs` 绝对路径同步更新；
+  `rswfn-api/docs/键相互作用能.typ` 的 `rswfn-api/moles/` 改为 `moles/`；
+  `rswfn-api/Cargo.toml` 的 `exclude` 去掉 `"/moles"`。
+- `rswfn-api/README.md` 与其余库文档里的 `"moles/..."` 示例现在对应工作空间根目录。
+- 验证：`cargo test --workspace` 全部通过。
+
+## 2026-12-25 发布 rswfn-api v0.3.0 到 crates.io
+
+- 版本 0.2.1 → 0.3.0（根 `Cargo.toml`、`Cargo.lock`；CLI 共用同一版本号）。
+- crates.io 首次发布 workspace 拆分后的库 crate `rswfn-api`（旧 `rswfn` crate 停在
+  0.2.1）。本次内容包含 v0.2.1 之后的改动：workspace 拆分、π-KS、PISD 芳香性、
+  MOCV 能量分解、Mulliken 键相互作用能等；按 0.x 语义化版本规则走 minor。
+- 流程：根目录 `cargo publish -p rswfn-api`。本机直连 `index.crates.io` 超时，
+  需设置 `HTTPS_PROXY`/`HTTP_PROXY=http://127.0.0.1:10808`（系统代理）后发布。
+- 未同步更新 `rswfn-cli` 的安装文档/README 版本示例（那是二进制 Release/OSS 发布时的事）。
+
 ## 2026-12-24 Mulliken 键相互作用能及 MOCV 可加分解
 
 - `bondprop::energy::Calculator` 新增 `bond_interaction_energy`、`bond_interaction_energy_decom`。原有 `bond_energy` 及其分解保持不变。

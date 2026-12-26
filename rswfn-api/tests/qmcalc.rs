@@ -63,7 +63,7 @@ fn test_rhf_h2_sto3g() {
 /// 乙烯 RHF/6-31G(d)：检查自洽收敛、电子数和总能量
 #[test]
 fn test_rhf_c2h4() {
-    let mole = Mole::from_file("moles/C2H4.out");
+    let mole = Mole::from_file("../moles/C2H4.out");
     assert_eq!(mole.atoms.neles, [8, 8]);
 
     let res = RHF::new(&mole, Guess::Sad).run();
@@ -85,7 +85,7 @@ fn test_rhf_c2h4() {
 /// 本实现与 Gaussian 的差异主要来自数值积分格点（约 1e-3 Hartree 量级）。
 #[test]
 fn test_rks_c2h4() {
-    let mole = Mole::from_file("moles/C2H4.out");
+    let mole = Mole::from_file("../moles/C2H4.out");
     let res = DFT::new_rks(&mole, XcFunc::B3LYP, 50, 74, false, Guess::Sad).run();
     assert!(res.converged, "SCF 未收敛（迭代 {} 次）", res.niter);
     assert!(res.niter <= 12, "SCF 迭代次数过多: {}（DIIS 可能未生效）", res.niter);
@@ -99,13 +99,87 @@ fn test_rks_c2h4() {
     assert_eq!(calced.coefs().obt_eles(&calced), [8, 8]);
 }
 
+/// meta-GGA（M06-L）：验证 τ 密度与 vτ 对 XC 矩阵的贡献、RKS/UKS 一致性
+#[test]
+fn test_meta_gga_rks_uks_and_xcmat_gradient() {
+    use ndarray::Array2;
+    use rswfn_api::qmcal::ks;
+    use rswfn_api::rsxcs::RsXcs;
+
+    let mole = Mole::from_file("../moles/C2H4.out");
+    let func = XcFunc::from_name("M06-L").expect("M06-L 应可解析");
+    assert!(func.needs_tau());
+    let dft = DFT::new_rks(&mole, func, 20, 50, false, Guess::Sad);
+    let rsfun = RsXcs::with_func(func);
+    let d: Array2<f64> = mole.coefs().get_dmat("raw", &mole).clone();
+    let rho = dft.calc_rho(&d);
+    assert_eq!(rho.tau.len(), rho.rho.len(), "meta-GGA 应计算 τ");
+    let (zk, vrho, vsigma, vtau) = rsfun.run(&rho.rho, &rho.sigma, &rho.tau);
+    assert_eq!(vtau.len(), rho.rho.len(), "meta-GGA 应返回 vτ");
+    let xcmat = dft.calc_xcmat(&vrho, &vsigma, &vtau, &rho.grad);
+    let xc_eng = |d: &Array2<f64>| {
+        let rho = dft.calc_rho(d);
+        let (zk, _, _, _) = rsfun.run(&rho.rho, &rho.sigma, &rho.tau);
+        ks::rks_xc_eng(&rho, &zk, &dft.weits)
+    };
+
+    // 数值验证 XC 矩阵 `V_ij = ∂E_xc/∂D_ij`（对称扰动：i≠j 同时扰动 D_ij 与 D_ji）
+    let n = d.nrows();
+    for (i, j) in [(0usize, 0usize), (1, 2), (3, 5), (n - 1, n - 2)] {
+        let h = 1.0e-5;
+        let mut dp = d.clone();
+        let mut dm = d.clone();
+        dp[(i, j)] += h;
+        dm[(i, j)] -= h;
+        let volume = if i == j {
+            1.0
+        } else {
+            dp[(j, i)] += h;
+            dm[(j, i)] -= h;
+            2.0
+        };
+        let num = (xc_eng(&dp) - xc_eng(&dm)) / (2.0 * h * volume);
+        assert!(
+            (num - xcmat[(i, j)]).abs() < 1.0e-4 * xcmat[(i, j)].abs().max(1.0),
+            "V_xc[{i},{j}]: finite-difference={num}, analytic={}",
+            xcmat[(i, j)]
+        );
+    }
+
+    // meta-GGA 的完整 SCF：RKS 与闭壳层极限下的 UKS 应一致
+    let rks = DFT::new_rks(&mole, func, 20, 50, false, Guess::Sad).run();
+    let uks = DFT::new_uks(&mole, func, 20, 50, false, Guess::Sad).run();
+    assert!(rks.converged, "meta-GGA RKS 未收敛（迭代 {} 次）", rks.niter);
+    assert!(uks.converged, "meta-GGA UKS 未收敛（迭代 {} 次）", uks.niter);
+    assert!(rks.xc_eng.is_finite() && rks.total_eng().is_finite());
+    println!("M06-L RKS = {}, UKS = {}", rks.total_eng(), uks.total_eng());
+    assert!((uks.total_eng() - rks.total_eng()).abs() < 1.0e-6, "meta-GGA UKS({}) 与 RKS({}) 总能量不一致", uks.total_eng(), rks.total_eng());
+}
+
+/// wB97XD（range-separated 杂化）：验证 erf 交换积分路径、SCF 收敛及 RKS/UKS 闭壳层一致
+#[test]
+fn test_range_separated_wb97xd() {
+    let mole = Mole::from_file("../moles/C2H4.out");
+    let func = XcFunc::from_name("wB97XD").expect("wB97XD 应可解析");
+    assert!(func.is_range_separated());
+    let (wf, wl) = func.exchange_weights();
+    assert!(wf > 0.0 && wl > 0.0, "wB97XD 应同时含全程与长程交换: ({wf}, {wl})");
+    let rks = DFT::new_rks(&mole, func, 20, 50, false, Guess::Sad).run();
+    let uks = DFT::new_uks(&mole, func, 20, 50, false, Guess::Sad).run();
+    assert!(rks.converged, "wB97XD RKS 未收敛（迭代 {} 次）", rks.niter);
+    assert!(uks.converged, "wB97XD UKS 未收敛（迭代 {} 次）", uks.niter);
+    assert!(rks.total_eng().is_finite() && rks.xc_eng.is_finite());
+    assert!(rks.xc_eng < 0.0, "wB97XD 交换相关能应为负: {}", rks.xc_eng);
+    assert!((uks.total_eng() - rks.total_eng()).abs() < 1.0e-5, "wB97XD UKS({}) 与 RKS({}) 总能量不一致", uks.total_eng(), rks.total_eng());
+}
+
 /// 闭壳层极限：同一格点上 UKS 必须与 RKS 给出完全一致的能量
 ///
 /// 当 ρ_α = ρ_β 时，自旋极化泛函退化为未极化泛函，
 /// 且 UKS 的 Fock/能量表达式也与 RKS 代数等价，因此两者差异只来自浮点误差。
 #[test]
 fn test_uks_closed_shell_matches_rks() {
-    let mole = Mole::from_file("moles/C2H4.out");
+    let mole = Mole::from_file("../moles/C2H4.out");
     let rks = DFT::new_rks(&mole, XcFunc::B3LYP, 50, 74, false, Guess::Sad).run();
     let uks = DFT::new_uks(&mole, XcFunc::B3LYP, 50, 74, false, Guess::Sad).run();
 
@@ -124,7 +198,7 @@ fn test_uks_closed_shell_matches_rks() {
 /// UKS 与 ROKS 略有差异，这里只做量级检查。
 #[test]
 fn test_uks_open_shell() {
-    let mole = Mole::from_file("moles/C6H6_N.fch");
+    let mole = Mole::from_file("../moles/C6H6_N.fch");
     assert_eq!(mole.atoms.neles, [22, 21]);
 
     let res = DFT::new_uks(&mole, XcFunc::B3LYP, 40, 50, false, Guess::Hcore).run();
@@ -156,7 +230,7 @@ fn test_uks_open_shell() {
 /// HF 结果写成 fch 后应能被重新读取，且电子数与系数一致
 #[test]
 fn test_rhf_fch_roundtrip() {
-    let mole = Mole::from_file("moles/C2H4.out");
+    let mole = Mole::from_file("../moles/C2H4.out");
     let res = RHF::new(&mole, Guess::Sad).run();
     assert!(res.converged, "SCF 未收敛");
 
@@ -188,7 +262,7 @@ fn test_rhf_fch_roundtrip() {
 fn test_lks_c2h4() {
     use rswfn_api::qmcal::lks::LKS;
 
-    let mole = Mole::from_file("moles/C2H4.out");
+    let mole = Mole::from_file("../moles/C2H4.out");
     let res = LKS::with_grid(&mole, 30, 50, XcFunc::B3LYP, None, Guess::Sad).run();
 
     assert!(res.converged, "LKS 未收敛（迭代 {} 次）", res.niter);
@@ -245,7 +319,7 @@ fn test_lks_c2h4() {
 /// 再按 `φ_sph = car2sph_tmat · φ_car` 组合。
 #[test]
 fn test_spherical_basis_ks_grid() {
-    let mole = Mole::from_file("moles/C2H4.out");
+    let mole = Mole::from_file("../moles/C2H4.out");
     assert!(mole.basis().shls.shls.iter().filter(|shl| shl.ang >= 2).all(|shl| shl.form == "car"), "fixture 应为 6D（l>=2 全为笛卡尔）基组");
 
     // 把 l>=2 壳层标记为球谐（form 只是记录，积分数据由 atos 按形式提供）

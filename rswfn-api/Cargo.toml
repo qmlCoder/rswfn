@@ -8,7 +8,6 @@ categories = ["science", "mathematics"]
 # Only source and metadata belong on crates.io. Large sample data, native
 # libraries and development scratch files stay out of the published package.
 exclude = [
-    "/moles",
     "/protos",
     "/docs",
     "/config.json",
@@ -44,3 +43,6 @@ chrono.workspace = true
 cached.workspace = true
 rsint.workspace = true
 rsxcs.workspace = true
+
+[build-dependencies]
+cc.workspace = true

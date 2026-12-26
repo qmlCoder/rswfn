@@ -35,7 +35,7 @@
   [$J, K$], [库仑矩阵、精确交换矩阵],
   [$rho, nabla rho, sigma = |nabla rho|^2$], [电子密度、密度梯度及其内积],
   [$epsilon_"xc", v_rho, v_sigma$], [每粒子交换关联能、能量密度对 $rho$ 与 $sigma$ 的导数],
-  [$a_x$], [泛函的精确（HF）交换混合系数（B3LYP 0.20，PBE0 0.25，纯泛函 0）],
+  [$a_x$], [泛函的精确（HF）交换混合系数（B3LYP 0.20，PBE0 0.25，M06-2X 0.54，纯泛函 0）],
   [$w_p$], [格点 $p$ 的积分权重（含 Becke 分区）],
   [$E_"ele", E_"nuc", E_"tot"$], [电子能量、核-核排斥能、总能量],
 )
@@ -140,19 +140,25 @@ $ rho_sigma (bold(r)) = sum_(mu nu) D_(mu nu)^sigma phi_mu phi_nu, quad nabla rh
 
 $ sigma_(alpha alpha) = |nabla rho_alpha|^2, quad sigma_(beta beta) = |nabla rho_beta|^2, quad sigma_(alpha beta) = nabla rho_alpha dot nabla rho_beta $
 
+meta-GGA 还需要动能密度（闭壳层用总密度矩阵 $D$，开壳层用 $D_alpha, D_beta$）：
+
+$ tau_p = 1/2 sum_(mu nu) D_(mu nu) (nabla chi)_mu dot (nabla chi)_nu, quad tau_(sigma,p) = 1/2 sum_(mu nu) D_(mu nu)^sigma (nabla chi)_mu dot (nabla chi)_nu $
+
+闭壳层 $D = 2 C C^T$ 时 $tau = sum_("occ") abs(nabla phi_i)^2$，与 libxc 的 $tau = 1/2 sum_i abs(nabla psi_i)^2$（含 α/β 两个自旋）口径一致。
+
 == 6. 交换关联：能量密度、势与 XC 矩阵
 
-泛函由 `XcFunc` 指定（内置 svwn5/blyp/bp86/pbe/pbe0/b3lyp，或外部 libxc 短名），由 `RsXcs::run`（闭壳层）/ `run_spin`（开壳层）逐格点求值。约定：
+泛函由 `XcFunc` 指定（常用泛函 B3LYP、PBE0、M06-L、M06-2X、wB97XD，由外部 `rsxcs` 的完整 libxc 7.1.2 c2rust 后端求值；名称不区分大小写与连字符/下划线），由 `RsXcs::run`（闭壳层）/ `run_spin`（开壳层）逐格点求值（M06-L/M06-2X 为交换/相关分量之和）。精确交换算符：全局杂化为 $a_x K_("full")$，wB97XD 为 $(alpha+beta) K_("full") - beta K_("erf")(omega)$（$K_("erf")$ 为 $"erf"(omega r_12) / r_12$ 长程交换积分，$omega = 0.2$）；能量不含经验色散项。meta-GGA（M06-L、M06-2X）还需要 $tau$（当前格点路径未计算 Laplacian，后端按 0 传入）。约定：
 
-$ epsilon_"xc" = z_k, quad v_rho = (partial e_"xc")/(partial rho), quad v_sigma = (partial e_"xc")/(partial sigma), quad e_"xc" = rho epsilon_"xc" $
+$ epsilon_"xc" = z_k, quad v_rho = (partial e_"xc")/(partial rho), quad v_sigma = (partial e_"xc")/(partial sigma), quad v_tau = (partial e_"xc")/(partial tau), quad e_"xc" = rho epsilon_"xc" $
 
-交换关联能与 XC 矩阵（闭壳层，GGA 形式）：
+交换关联能与 XC 矩阵（闭壳层，GGA 形式；meta-GGA 再加 $v_tau$ 项）：
 
-$ E_"xc" = sum_p w_p rho_p epsilon_"xc" (rho_p, sigma_p) $
+$ E_"xc" = sum_p w_p rho_p epsilon_"xc" (rho_p, sigma_p, tau_p) $
 
-$ V_(mu nu)^"xc" = sum_p w_p [ chi_(p mu) chi_(p nu) v_rho + 2 v_sigma (nabla rho dot (chi_(p mu) nabla chi_(p nu) + chi_(p nu) nabla chi_(p mu))) ] $
+$ V_(mu nu)^"xc" = sum_p w_p [ chi_(p mu) chi_(p nu) v_rho + 2 v_sigma (nabla rho dot (chi_(p mu) nabla chi_(p nu) + chi_(p nu) nabla chi_(p mu))) + 1/2 v_tau nabla chi_(p mu) dot nabla chi_(p nu) ] $
 
-其中第二项内括号在 $bold(r)_p$ 处取值；因子 2 来自 $sigma = |nabla rho|^2$ 对 $nabla rho$ 的求导。
+其中第二项内括号在 $bold(r)_p$ 处取值；因子 2 来自 $sigma = |nabla rho|^2$ 对 $nabla rho$ 的求导，$tau$ 项的因子 $1/2$ 来自 $tau = 1/2 sum_i abs(nabla psi_i)^2$。对非 meta-GGA 泛函 $v_tau = 0$。
 
 开壳层（自旋极化），令 $G^sigma_(mu nu) = nabla rho_sigma dot (phi_mu nabla phi_nu + phi_nu nabla phi_mu)$，则
 
@@ -239,7 +245,7 @@ $ ⟨S^2⟩ = s_z (s_z + 1) + n_beta - op("Tr")(D_alpha S D_beta S) $
 
 $ "multip" = n_alpha - n_beta + 1 $
 
-自旋极化泛函用 `RsXcs::run_spin`（B3LYP 的局部相关仍用 VWN3），其势对 $rho_sigma$ 与 $sigma_(sigma sigma')$ 分别求导（第 6 节）。
+自旋极化泛函用 `RsXcs::run_spin`（全部由 `rsxcs` 求值），其势对 $rho_sigma$、$sigma_(sigma sigma')$ 以及 meta-GGA 的 $tau_sigma$ 分别求导（第 6 节）。
 
 == 11. 结果与后处理
 

@@ -1290,10 +1290,10 @@ mod tests {
 
     #[test]
     fn benzene_from_file() {
-        if !Path::new("moles/C6H6.fch").is_file() {
+        if !Path::new("../moles/C6H6.fch").is_file() {
             return;
         }
-        let mol = load(Path::new("moles/C6H6.fch")).expect("读取 C6H6 失败");
+        let mol = load(Path::new("../moles/C6H6.fch")).expect("读取 C6H6 失败");
         assert_eq!(mol.len(), 12);
         assert_eq!(mol.bonds.len(), 12, "苯环应有 12 根键");
         let text = View::default().render(&mol, 80, 30).plain();

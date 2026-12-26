@@ -216,10 +216,15 @@ rswfn qmcal hf -i C6H6.fch -b ./basis/def2-SVP.txt
 
 `rswfn qmcal list-basis` lists every available set.
 
-Exchange–correlation functionals come from the pure-Rust
-[`rsxcs`](https://crates.io/crates/rsxcs) crate (a Rust port of a subset of
-libxc 7.1.2); `rswfn qmcal dft list-funcs` lists both the built-in names and
-the libxc short names accepted by `--func`.
+All exchange–correlation functionals come from the GitHub
+[`rsxcs`](https://github.com/qmlCoder/rsxcs) repository's c2rust port of
+libxc 7.1.2 (only the features needed by the exposed functionals are enabled,
+instead of `all`). The CLI exposes the common
+DFT functionals `B3LYP`, `PBE0`, `M06-L`, `M06-2X` and `wB97XD` (case and
+separator insensitive; raw libxc short names are not accepted).
+`rswfn qmcal dft list-funcs` lists the supported names, families, exact-exchange
+parameters and notes (M06-L/M06-2X are meta-GGA; wB97XD is range-separated and
+excludes empirical dispersion).
 
 ## Build from source
 

@@ -5,7 +5,7 @@ default-members = ["rswfn-api", "rswfn-cli"]
 
 # 整个工作空间共享的元数据；改版本号只需改这里的 `version`。
 [workspace.package]
-version = "0.2.1"
+version = "0.4.0"
 edition = "2024"
 authors = ["Shi Xiaofei"]
 license = "MIT OR Apache-2.0"
@@ -25,10 +25,21 @@ chrono = "0.4"    # cub 文件时间戳
 cached = "0.56.0" # 函数级缓存库
 # rsint 0.1.2 起已可在 stable(含 Windows/MSVC)上编译, 不再需要 nightly.
 rsint = "0.1.2"   # libcint 的 Rust 直译版（必选）
-rsxcs = "0.2"     # libxc 7.1.2 子集的 Rust 实现（必选）
+rsxcs = { version = "0.3", default-features = false, features = [
+    "hyb_gga_xc_b3lyp",
+    "hyb_gga_xc_pbeh",
+    "mgga_x_m06_l",
+    "mgga_c_m06_l",
+    "hyb_mgga_x_m06_2x",
+    "mgga_c_m06_2x",
+    "hyb_gga_xc_wb97x_d",
+    "lda_c_pw_mod",
+    "mgga_x_br89",
+    "mgga_x_mbrxc_bg"] } # 5 个泛函所需分量；lda_c_pw_mod 是 M06 相关分量的内部辅助分量，mgga_x_br89/mgga_x_mbrxc_bg 是 rsxcs 无条件编译的 special_functions.rs 的链接依赖
+cc = "1"            # 构建脚本（rswfn-api 的 Windows c2rust shim）
 
 # CLI 专用依赖
-clap = { version = "4.0", features = ["derive"] } # 命令行工具库
+clap = { version = "~4.5", features = ["derive"] } # 命令行工具库（4.5.x 与 c2rust-bitfields 的 proc-macro2 锁定兼容）
 serde = { version = "1", features = ["derive"] }  # 结果结构序列化
 serde_json = "1"                                  # --json 输出
 
@@ -37,6 +48,8 @@ rswfn-api = { path = "rswfn-api" }
 
 [profile.dev]
 incremental = true
+# rsxcs 全量 c2rust 后端较大，调试信息在部分 rustc 上会导致 LLVM DWARF 栈溢出
+debug = 0
 
 [profile.release]
 lto = true

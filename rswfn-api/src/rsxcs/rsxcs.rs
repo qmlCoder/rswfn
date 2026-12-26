@@ -1,169 +1,144 @@
-//! 外部 `rsxcs` 0.2 后端：直接调用 libxc 7.1.2 子集的 Rust 实现。
+//! 外部 `rsxcs`（GitHub 完整 c2rust libxc 7.1.2 后端）适配层。
 //!
-//! 本模块负责两件事：
-//! - 实现统一接口 [`eval_rks`] / [`eval_uks`]，把项目内的 [`XcComponent`] 映射到
-//!   `rsxcs` 的泛函枚举（其中 VWN3 为与 Gaussian 一致而用 [`super::vwn3`]）；
-//! - 支持直接求值外部库提供的**任意**泛函（[`run_rks`] / [`run_uks`]），供
-//!   [`crate::rsxcs::XcFunc::External`] 使用。
+//! 新后端通过 [`rsxcs::Xc`] 按「编号 + 自旋」初始化泛函，再调用 `eval` 求
+//! `exc` / `vxc` / `vsigma` / `vtau`。本模块负责对 **单个 libxc 分量** 求值
+//! （多分量组合的求和由 [`super::RsXcs`] 完成）：
+//! - 根据泛函家族决定是否需要 `sigma` 与 `tau`；
+//! - 把 libxc 的输入/输出布局整理成本项目使用的 `(exc, vrho, vsigma, vtau)`；
+//! - 对 meta-GGA 传入零 Laplacian（当前 `rswfn` 格点路径只计算 `ρ, ∇ρ, τ`，
+//!   不计算 `∇²ρ`；M06/TPSS 等常规 meta-GGA 不依赖 Laplacian）。
 
-use super::vwn3::{vwn3_rks, vwn3_uks};
-use super::{RksEval, UksEval, XcComponent};
-use ::rsxcs::{Family, Functional, Order, Spin, Xc};
+use ::rsxcs::{Family, Order, Spin, Xc};
 
-/// 把本项目使用的分量映射到 rsxcs 的泛函枚举（VWN3 走 [`super::vwn3`]）
-fn functional(comp: XcComponent) -> Functional {
-    match comp {
-        XcComponent::LdaX => Functional::LdaX,
-        XcComponent::Vwn5 => Functional::LdaCVwn,
-        XcComponent::Vwn3 => unreachable!("VWN3 使用 super::vwn3 实现"),
-        XcComponent::B88 => Functional::GgaXB88,
-        XcComponent::Lyp => Functional::GgaCLyp,
-        XcComponent::P86 => Functional::GgaCP86,
-        XcComponent::PbeX => Functional::GgaXPbe,
-        XcComponent::PbeC => Functional::GgaCPbe,
-    }
+/// 新建一个外部泛函实例（初始化失败直接报错）
+fn new_xc(id: u32, spin: Spin) -> Xc {
+    Xc::new(id, spin).unwrap_or_else(|e| panic!("rsxcs 泛函 {id} 初始化失败: {e}"))
 }
 
-fn eval(comp: XcComponent, spin: Spin, rho: &[f64], sigma: &[f64]) -> ::rsxcs::Evaluation {
-    let xc = Xc::from_functional(functional(comp));
-    let sigma = if comp.is_gga() { Some(sigma) } else { None };
-    xc.eval(spin, rho, sigma, None, None, Order::Vxc).expect("rsxcs 泛函求值失败")
+fn needs_sigma(family: Family) -> bool {
+    !matches!(family, Family::Lda)
 }
 
-/// 闭壳层下单分量交换相关泛函求值
-///
-/// VWN3 使用与 Gaussian 一致的 `super::vwn3` 实现，其余分量交给外部 `rsxcs` 库求值。
-///
-/// # Parameters
-/// - `comp`: 待求值的交换/相关分量
-/// - `rho`: 各点的电子密度 ρ
-/// - `sigma`: 各点的密度梯度平方 σ = |∇ρ|²（仅 GGA 分量使用）
-///
-/// # Returns
-/// 包含每粒子能量、dE/dρ 与 dE/dσ 的闭壳层求值结果
-pub fn eval_rks(comp: XcComponent, rho: &[f64], sigma: &[f64]) -> RksEval {
-    if comp == XcComponent::Vwn3 {
-        return vwn3_rks(rho);
-    }
-    let out = eval(comp, Spin::Unpolarized, rho, sigma);
-    let vsigma = if comp.is_gga() { out.vsigma } else { vec![0.0; rho.len()] };
-    RksEval { exc: out.exc, vrho: out.vxc, vsigma }
+fn needs_tau(family: Family) -> bool {
+    matches!(family, Family::Mgga)
 }
 
-/// 开壳层下单分量交换相关泛函求值
+/// 闭壳层下整份外部泛函的求值
 ///
-/// VWN3 使用与 Gaussian 一致的 `super::vwn3` 实现，其余分量交给外部 `rsxcs` 库求值。
-///
-/// # Parameters
-/// - `comp`: 待求值的交换/相关分量
-/// - `rho_a`: 各点的 α 电子密度 ρ_α
-/// - `rho_b`: 各点的 β 电子密度 ρ_β
-/// - `saa`: 各点的 σ_αα = |∇ρ_α|²
-/// - `sbb`: 各点的 σ_ββ = |∇ρ_β|²
-/// - `sab`: 各点的 σ_αβ = ∇ρ_α·∇ρ_β
-///
-/// # Returns
-/// 包含每粒子能量、各分量的 dE/dρ 与 dE/dσ 的开壳层求值结果
-pub fn eval_uks(comp: XcComponent, rho_a: &[f64], rho_b: &[f64], saa: &[f64], sbb: &[f64], sab: &[f64]) -> UksEval {
-    if comp == XcComponent::Vwn3 {
-        return vwn3_uks(rho_a, rho_b);
+/// 返回 `(exc, vrho, vsigma, vtau)`。`sigma` 总是返回与 `rho` 等长的向量
+/// （LDA 时为零）；`vtau` 仅 meta-GGA 返回与 `rho` 等长的向量，其余为空。
+pub(super) fn run_rks(id: u32, rho: &[f64], sigma: &[f64], tau: &[f64]) -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>) {
+    let npt = rho.len();
+    if npt == 0 {
+        return (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     }
-    let n = rho_a.len();
-    let mut rho = Vec::with_capacity(2 * n);
-    for i in 0..n {
-        rho.push(rho_a[i]);
-        rho.push(rho_b[i]);
+    let xc = new_xc(id, Spin::Unpolarized);
+    let name = xc.name().to_string();
+    let family = xc.family();
+    let gga = needs_sigma(family);
+    let mgga = needs_tau(family);
+    if gga {
+        assert_eq!(sigma.len(), npt, "{name}: rho 与 sigma 长度不一致");
     }
-    let mut sigma = Vec::new();
-    if comp.is_gga() {
-        sigma.reserve(3 * n);
-        for i in 0..n {
-            sigma.push(saa[i]);
-            sigma.push(sab[i]);
-            sigma.push(sbb[i]);
-        }
+    if mgga {
+        assert_eq!(tau.len(), npt, "{name}: meta-GGA 需要与 rho 等长的动能密度 tau");
     }
-    let out = eval(comp, Spin::Polarized, &rho, &sigma);
-    let mut vrho_a = vec![0.0; n];
-    let mut vrho_b = vec![0.0; n];
-    let mut vsigma_aa = vec![0.0; n];
-    let mut vsigma_bb = vec![0.0; n];
-    let mut vsigma_ab = vec![0.0; n];
-    for i in 0..n {
-        vrho_a[i] = out.vxc[2 * i];
-        vrho_b[i] = out.vxc[2 * i + 1];
-        if comp.is_gga() {
-            vsigma_aa[i] = out.vsigma[3 * i];
-            vsigma_ab[i] = out.vsigma[3 * i + 1];
-            vsigma_bb[i] = out.vsigma[3 * i + 2];
-        }
+    let sigma_arg = if gga { Some(sigma) } else { None };
+    let tau_arg = if mgga { Some(tau) } else { None };
+    let lapl = if mgga { Some(vec![0.0; npt]) } else { None };
+    let out = xc.eval(rho, sigma_arg, lapl.as_deref(), tau_arg, Order::Vxc).unwrap_or_else(|e| panic!("rsxcs 泛函 {name} 求值失败: {e}"));
+    let mut vsigma = out.vsigma;
+    if vsigma.is_empty() {
+        vsigma = vec![0.0; npt];
     }
-    UksEval {
-        exc: out.exc,
-        vrho_a,
-        vrho_b,
-        vsigma_aa,
-        vsigma_bb,
-        vsigma_ab,
-    }
+    let vtau = if mgga { out.vtau } else { Vec::new() };
+    (out.exc, out.vxc, vsigma, vtau)
 }
 
-// ---------------------------------------------------------------------------
-// 整份外部泛函求值（供 `XcFunc::External` 使用，支持 rsxcs 的全部泛函）
-// ---------------------------------------------------------------------------
-
-/// LDA 泛函不需要 sigma；其余（GGA/mGGA）需要。
-fn needs_sigma(func: Functional) -> bool {
-    !matches!(func.family().semilocal(), Family::Lda)
-}
-
-pub(super) fn run_rks(id: u32, rho: &[f64], sigma: &[f64]) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
-    let func = Functional::from_id(id).unwrap_or_else(|| panic!("未知的 libxc 泛函编号 {id}"));
-    let sigma = if needs_sigma(func) { Some(sigma) } else { None };
-    let out = Xc::from_functional(func)
-        .eval(Spin::Unpolarized, rho, sigma, None, None, Order::Vxc)
-        .unwrap_or_else(|e| panic!("rsxcs 泛函 {} 求值失败: {e}", func.info().name));
-    let vsigma = if out.vsigma.is_empty() { vec![0.0; rho.len()] } else { out.vsigma };
-    (out.exc, out.vxc, vsigma)
-}
-
+/// 开壳层下整份外部泛函的求值
+///
+/// 返回 `(exc, vrho_a, vrho_b, vsigma_aa, vsigma_bb, vsigma_ab, vtau_a,
+/// vtau_b)`。`vsigma_*` 总是返回与自旋密度等长的向量（LDA 时为零）；
+/// `vtau_*` 仅 meta-GGA 返回，其余为空。
 #[allow(clippy::too_many_arguments)]
-pub(super) fn run_uks(id: u32, rho_a: &[f64], rho_b: &[f64], saa: &[f64], sbb: &[f64], sab: &[f64]) -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>) {
-    let func = Functional::from_id(id).unwrap_or_else(|| panic!("未知的 libxc 泛函编号 {id}"));
-    let n = rho_a.len();
-    let mut rho = Vec::with_capacity(2 * n);
-    for i in 0..n {
+pub(super) fn run_uks(id: u32, rho_a: &[f64], rho_b: &[f64], saa: &[f64], sbb: &[f64], sab: &[f64], tau_a: &[f64], tau_b: &[f64]) -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>) {
+    let npt = rho_a.len();
+    assert_eq!(rho_b.len(), npt, "rho_a 与 rho_b 长度不一致");
+    if npt == 0 {
+        return (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    }
+    let xc = new_xc(id, Spin::Polarized);
+    let name = xc.name().to_string();
+    let family = xc.family();
+    let gga = needs_sigma(family);
+    let mgga = needs_tau(family);
+    if gga {
+        assert_eq!(saa.len(), npt, "{name}: sigma_aa 长度不一致");
+        assert_eq!(sbb.len(), npt, "{name}: sigma_bb 长度不一致");
+        assert_eq!(sab.len(), npt, "{name}: sigma_ab 长度不一致");
+    }
+    if mgga {
+        assert_eq!(tau_a.len(), npt, "{name}: meta-GGA 需要与自旋密度等长的 alpha 动能密度 tau_a");
+        assert_eq!(tau_b.len(), npt, "{name}: meta-GGA 需要与自旋密度等长的 beta 动能密度 tau_b");
+    }
+
+    let mut rho = Vec::with_capacity(2 * npt);
+    for i in 0..npt {
         rho.push(rho_a[i]);
         rho.push(rho_b[i]);
     }
-    let mut sigma = Vec::new();
-    if needs_sigma(func) {
-        sigma.reserve(3 * n);
-        for i in 0..n {
-            sigma.push(saa[i]);
-            sigma.push(sab[i]);
-            sigma.push(sbb[i]);
+    let sigma = if gga {
+        let mut s = Vec::with_capacity(3 * npt);
+        for i in 0..npt {
+            s.push(saa[i]);
+            s.push(sab[i]);
+            s.push(sbb[i]);
         }
-    }
-    let sigma = if sigma.is_empty() { None } else { Some(sigma.as_slice()) };
-    let out = Xc::from_functional(func)
-        .eval(Spin::Polarized, &rho, sigma, None, None, Order::Vxc)
-        .unwrap_or_else(|e| panic!("rsxcs 泛函 {} 求值失败: {e}", func.info().name));
+        Some(s)
+    } else {
+        None
+    };
+    let tau = if mgga {
+        let mut t = Vec::with_capacity(2 * npt);
+        for i in 0..npt {
+            t.push(tau_a[i]);
+            t.push(tau_b[i]);
+        }
+        Some(t)
+    } else {
+        None
+    };
+    let lapl = if mgga { Some(vec![0.0; 2 * npt]) } else { None };
+    let out = xc
+        .eval(&rho, sigma.as_deref(), lapl.as_deref(), tau.as_deref(), Order::Vxc)
+        .unwrap_or_else(|e| panic!("rsxcs 泛函 {name} 求值失败: {e}"));
 
-    let mut vrho_a = vec![0.0; n];
-    let mut vrho_b = vec![0.0; n];
-    let mut vsigma_aa = vec![0.0; n];
-    let mut vsigma_bb = vec![0.0; n];
-    let mut vsigma_ab = vec![0.0; n];
-    let gga = !out.vsigma.is_empty();
-    for i in 0..n {
-        vrho_a[i] = out.vxc[2 * i];
-        vrho_b[i] = out.vxc[2 * i + 1];
-        if gga {
-            vsigma_aa[i] = out.vsigma[3 * i];
-            vsigma_ab[i] = out.vsigma[3 * i + 1];
-            vsigma_bb[i] = out.vsigma[3 * i + 2];
+    let mut vra = vec![0.0; npt];
+    let mut vrb = vec![0.0; npt];
+    for i in 0..npt {
+        vra[i] = out.vxc[2 * i];
+        vrb[i] = out.vxc[2 * i + 1];
+    }
+    let mut vaa = vec![0.0; npt];
+    let mut vbb = vec![0.0; npt];
+    let mut vab = vec![0.0; npt];
+    if !out.vsigma.is_empty() {
+        for i in 0..npt {
+            vaa[i] = out.vsigma[3 * i];
+            vab[i] = out.vsigma[3 * i + 1];
+            vbb[i] = out.vsigma[3 * i + 2];
         }
     }
-    (out.exc, vrho_a, vrho_b, vsigma_aa, vsigma_bb, vsigma_ab)
+    let mut vta = Vec::new();
+    let mut vtb = Vec::new();
+    if mgga {
+        assert_eq!(out.vtau.len(), 2 * npt, "{name}: libxc 返回的 vtau 长度错误");
+        vta.resize(npt, 0.0);
+        vtb.resize(npt, 0.0);
+        for i in 0..npt {
+            vta[i] = out.vtau[2 * i];
+            vtb[i] = out.vtau[2 * i + 1];
+        }
+    }
+    (out.exc, vra, vrb, vaa, vbb, vab, vta, vtb)
 }

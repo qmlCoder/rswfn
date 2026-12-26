@@ -749,7 +749,7 @@ mod tests {
     /// 从示例 log 文件解析作业关键词（文件不存在时跳过）
     #[test]
     fn read_gau_job_from_log() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/moles/C2H4.out");
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../moles/C2H4.out");
         if !std::path::Path::new(path).is_file() {
             return;
         }

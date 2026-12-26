@@ -142,10 +142,12 @@ struct Pair<'m> {
     mole: &'m Mole,
     atoms: [usize; 2],
     engine: Engine<'m>,
+    engine_lr: Option<Engine<'m>>,
     nuclear: f64,
     va: Mat,
     vb: Mat,
-    ax: f64,
+    w_full: f64,
+    w_lr: f64,
 }
 
 impl<'m> Pair<'m> {
@@ -158,9 +160,7 @@ impl<'m> Pair<'m> {
         if atoms.nucs().iter().zip(atoms.crgs()).any(|(&z, &q)| z == 0 || q != z as f64) {
             return Err("键相互作用能仅支持全电子计算，不支持有效芯势或虚原子".into());
         }
-        if matches!(func, XcFunc::External(_)) {
-            return Err("键相互作用能仅支持 HF 和内置的全局杂化或纯 DFT 泛函".into());
-        }
+
         let coefs = mole.coefs();
         if coefs.obt_occs.iter().any(|&x| x != 0. && x != 2.) {
             return Err("键相互作用能要求限制性闭壳层轨道（占据数为 0 或 2）".into());
@@ -176,14 +176,18 @@ impl<'m> Pair<'m> {
         let ints = RsInt::new(mole);
         let [_, _, va] = ints.mat1e_atms(&[a], [0, 0, 1], "raw");
         let [_, _, vb] = ints.mat1e_atms(&[b], [0, 0, 1], "raw");
+        let (w_full, w_lr) = func.exchange_weights();
+        let engine_lr = func.range_separation_omega().map(|omega| Engine::new_with_omega(mole, ks::SCREEN, ks::MAX_MEM, omega));
         Ok(Self {
             mole,
             atoms: [a, b],
             engine: Engine::new(mole, ks::SCREEN, ks::MAX_MEM),
+            engine_lr,
             nuclear: atoms.crgs()[a] * atoms.crgs()[b] / r,
             va,
             vb,
-            ax: func.exact_x(),
+            w_full,
+            w_lr,
         })
     }
 
@@ -198,12 +202,19 @@ impl<'m> Pair<'m> {
             })
         });
         let (j, k) = self.engine.jk(&db);
+        let kex = match &self.engine_lr {
+            Some(e) => {
+                let (_, klr) = e.jk(&db);
+                &k * self.w_full + &klr * self.w_lr
+            }
+            None => &k * self.w_full,
+        };
         let energy = InteractionEnergy {
             nuclear: self.nuclear,
             electrons_a_nucleus_b: contract(&da, &self.vb),
             electrons_b_nucleus_a: contract(&db, &self.va),
             coulomb: contract(&da, &j),
-            exchange: -0.5 * self.ax * contract(&da, &k),
+            exchange: -0.5 * contract(&da, &kex),
         };
         if !energy.total().is_finite() {
             return Err("键相互作用能非有限，请检查轨道及基组".into());
@@ -250,13 +261,20 @@ impl<'m> Pair<'m> {
                 continue;
             }
             let (j, k) = self.engine.jk(dh);
+            let kex = match &self.engine_lr {
+                Some(e) => {
+                    let (_, klr) = e.jk(dh);
+                    &k * self.w_full + &klr * self.w_lr
+                }
+                None => &k * self.w_full,
+            };
             for (g, dg) in da.iter().enumerate() {
                 matrix[g][h] = InteractionEnergy {
                     nuclear: self.nuclear * wa[g] * wb[h],
                     electrons_a_nucleus_b: eab[g] * wb[h],
                     electrons_b_nucleus_a: eba[h] * wa[g],
                     coulomb: contract(dg, &j),
-                    exchange: -0.5 * self.ax * contract(dg, &k),
+                    exchange: -0.5 * contract(dg, &kex),
                 };
             }
         }
@@ -279,7 +297,7 @@ impl Calculator<'_> {
     ///
     /// 固定母体闭壳层密度，`D_A = (P_A D + D P_Aᵀ)/2`。动能与按原子归属的
     /// 半局域 XC 在三项差中抵消，保留核排斥、两向核吸引、库仑和精确交换。
-    /// 不做片段自洽，不是键解离能。仅适用于全电子 s/p/d/f 和内置泛函或 HF。
+    /// 不做片段自洽，不是键解离能。仅适用于全电子 s/p/d/f 和 HF 或 rsxcs 支持的泛函。
     pub fn bond_interaction_energy(&self, a: usize, b: usize) -> Result<InteractionEnergy, String> {
         self.check_atoms(a, b)?;
         let (owned, func) = prepare(self.mole, self.func)?;

@@ -6,7 +6,7 @@ use crate::datas::btrans;
 use crate::maths;
 use crate::props::gridprop;
 use crate::props::gridprop::wfnfunc;
-use crate::rsint::RsInt;
+use crate::rsint::{Engine, RsInt};
 use crate::rsxcs::{RsXcs, XcFunc};
 use ndarray::{Array2, s};
 use rayon::prelude::*;
@@ -159,16 +159,50 @@ pub enum Spin {
     Uks,
 }
 
+/// 一个格点块上的动能密度 `τ = ½ Σ_{μν} D_{μν} ∇χ_μ·∇χ_ν`
+///
+/// 闭壳层时 `D = 2 C_occ C_occᵀ`，于是 `τ = Σ_occ |∇φ_i|²`，与 rsxcs/libxc
+/// 的 `τ = ½ Σ_i |∇ψ_i|²`（含 α/β 两个自旋）一致；开壳层时 `D_σ = C_σ C_σᵀ`，
+/// 得到 `τ_σ = ½ Σ_{i∈occ,σ} |∇φ_i|²`。
+fn block_tau(chi1: &[f64], p0: usize, n: usize, nato: usize, eaos: &[usize], d_v: &ndarray::ArrayView2<f64>) -> Vec<f64> {
+    let m = eaos.len();
+    let mut tau = vec![0.0f64; n];
+    if m == 0 {
+        return tau;
+    }
+    for r in 0..3 {
+        let mut dbuf = vec![0.0f64; n * m];
+        for q in 0..n {
+            let src = (p0 + q) * 3 * nato + r * nato;
+            for (k, &i) in eaos.iter().enumerate() {
+                dbuf[q * m + k] = chi1[src + i];
+            }
+        }
+        let g_v = ndarray::ArrayView2::from_shape((n, m), &dbuf[..]).expect("chi1 形状错误");
+        let gt = g_v.dot(d_v);
+        for q in 0..n {
+            let base = q * m;
+            let mut s = 0.0f64;
+            for k in 0..m {
+                s += gt[(q, k)] * dbuf[base + k];
+            }
+            tau[q] += 0.5 * s;
+        }
+    }
+    tau
+}
+
 /// 显著 AO 路径下的电子密度与梯度
 ///
 /// 与 [`DFT::calc_rho`] 相同的数学，但每个格点块只取 `block_sig` 给出的
 /// 显著轨道：`ρ = Σ_{i∈sig} T_i χ_i`，`T = χ_sig · D_sig`。
-/// 大分子上把每块的 `nato²` 计算量降到 `m²`（m ≪ nato）。
-pub fn rks_rho_eao(chi0: &[f64], chi1: &[f64], ngrid: usize, nato: usize, dmat: &Array2<f64>, blocks: &Vec<GridBlock>) -> RksRho {
+/// 大分子上把每块的 `nato²` 计算量降到 `m²`（m ≪ nato）。`with_tau` 为
+/// 真时同时计算动能密度 `τ`（meta-GGA 需要），否则 `tau` 为空。
+pub fn rks_rho_eao(chi0: &[f64], chi1: &[f64], ngrid: usize, nato: usize, dmat: &Array2<f64>, blocks: &Vec<GridBlock>, with_tau: bool) -> RksRho {
     //确保 dmat 是“标准布局“（C 序 / 行优先连续内存）的二维数组，好让下一行能安全地拿到一块连续的 &[f64]
     let dmat = dmat.as_standard_layout();
     let dval = dmat.as_slice().expect("密度矩阵不是连续存储");
-    let parts: Vec<(usize, Vec<f64>, Vec<[f64; 3]>)> = blocks
+    let parts: Vec<(usize, Vec<f64>, Vec<[f64; 3]>, Vec<f64>)> = blocks
         .par_iter()
         .map(|blk| {
             let eaos = &blk.eaos;
@@ -190,6 +224,7 @@ pub fn rks_rho_eao(chi0: &[f64], chi1: &[f64], ngrid: usize, nato: usize, dmat: 
             }
             let chi_v = ndarray::ArrayView2::from_shape((n, neao), &chi[..]).expect("chi0 形状错误");
             let d_v = ndarray::ArrayView2::from_shape((neao, neao), &dsig[..]).expect("密度子块形状错误");
+            let tau = if with_tau { block_tau(chi1, blk.p0, n, nato, eaos, &d_v) } else { Vec::new() };
             let t = chi_v.dot(&d_v);
             let mut r0 = vec![0.0f64; n];
             let mut r1 = vec![[0.0f64; 3]; n];
@@ -208,30 +243,41 @@ pub fn rks_rho_eao(chi0: &[f64], chi1: &[f64], ngrid: usize, nato: usize, dmat: 
                 r0[q] = a0;
                 r1[q] = [2.0 * d0, 2.0 * d1, 2.0 * d2];
             }
-            (blk.p0, r0, r1)
+            (blk.p0, r0, r1, tau)
         })
         .collect();
     let mut rho0s = vec![0.0f64; ngrid];
     let mut rho1s = vec![[0.0f64; 3]; ngrid];
     let mut sigmas = vec![0.0f64; ngrid];
-    for (p0, r0, r1) in parts {
+    let mut taus = if with_tau { vec![0.0f64; ngrid] } else { Vec::new() };
+    for (p0, r0, r1, tau) in parts {
         for (q, v) in r0.into_iter().enumerate() {
             let [dx, dy, dz] = r1[q];
             rho0s[p0 + q] = v;
             rho1s[p0 + q] = [dx, dy, dz];
             sigmas[p0 + q] = dx * dx + dy * dy + dz * dz;
+            if with_tau {
+                taus[p0 + q] = tau[q];
+            }
         }
     }
-    RksRho { rho: rho0s, grad: rho1s, sigma: sigmas }
+    RksRho {
+        rho: rho0s,
+        grad: rho1s,
+        sigma: sigmas,
+        tau: taus,
+    }
 }
 
 /// 显著 AO 路径下的 α/β 密度与梯度（每块只取 `block_sig` 给出的轨道）
-pub fn uks_rho_eao(chi0: &[f64], chi1: &[f64], ngrid: usize, nato: usize, dmat_a: &Array2<f64>, dmat_b: &Array2<f64>, blocks: &[GridBlock]) -> UksRho {
+///
+/// `with_tau` 为真时同时计算 α/β 动能密度 `τ_α`/`τ_β`（meta-GGA 需要）。
+pub fn uks_rho_eao(chi0: &[f64], chi1: &[f64], ngrid: usize, nato: usize, dmat_a: &Array2<f64>, dmat_b: &Array2<f64>, blocks: &[GridBlock], with_tau: bool) -> UksRho {
     let da_std = dmat_a.as_standard_layout();
     let da = da_std.as_slice().expect("dmat_a 不是连续存储");
     let db_std = dmat_b.as_standard_layout();
     let db = db_std.as_slice().expect("dmat_b 不是连续存储");
-    let parts: Vec<(usize, Vec<f64>, Vec<[f64; 3]>, Vec<f64>, Vec<[f64; 3]>)> = blocks
+    let parts: Vec<(usize, Vec<f64>, Vec<[f64; 3]>, Vec<f64>, Vec<[f64; 3]>, Vec<f64>, Vec<f64>)> = blocks
         .par_iter()
         .map(|blk| {
             let eaos = &blk.eaos;
@@ -254,8 +300,12 @@ pub fn uks_rho_eao(chi0: &[f64], chi1: &[f64], ngrid: usize, nato: usize, dmat_a
                 }
             }
             let chi_v = ndarray::ArrayView2::from_shape((n, m), &chi[..]).expect("chi0 形状错误");
-            let ta = chi_v.dot(&ndarray::ArrayView2::from_shape((m, m), &dsa[..]).expect("密度子块形状错误"));
-            let tb = chi_v.dot(&ndarray::ArrayView2::from_shape((m, m), &dsb[..]).expect("密度子块形状错误"));
+            let da_v = ndarray::ArrayView2::from_shape((m, m), &dsa[..]).expect("密度子块形状错误");
+            let db_v = ndarray::ArrayView2::from_shape((m, m), &dsb[..]).expect("密度子块形状错误");
+            let tau_a = if with_tau { block_tau(chi1, blk.p0, n, nato, eaos, &da_v) } else { Vec::new() };
+            let tau_b = if with_tau { block_tau(chi1, blk.p0, n, nato, eaos, &db_v) } else { Vec::new() };
+            let ta = chi_v.dot(&da_v);
+            let tb = chi_v.dot(&db_v);
             let mut ra = vec![0.0f64; n];
             let mut ga = vec![[0.0f64; 3]; n];
             let mut rb = vec![0.0f64; n];
@@ -284,7 +334,7 @@ pub fn uks_rho_eao(chi0: &[f64], chi1: &[f64], ngrid: usize, nato: usize, dmat_a
                 rb[q] = b0;
                 gb[q] = [2.0 * bx, 2.0 * by, 2.0 * bz];
             }
-            (blk.p0, ra, ga, rb, gb)
+            (blk.p0, ra, ga, rb, gb, tau_a, tau_b)
         })
         .collect();
     let mut rho_a = vec![0.0f64; ngrid];
@@ -294,7 +344,9 @@ pub fn uks_rho_eao(chi0: &[f64], chi1: &[f64], ngrid: usize, nato: usize, dmat_a
     let mut sigma_aa = vec![0.0f64; ngrid];
     let mut sigma_bb = vec![0.0f64; ngrid];
     let mut sigma_ab = vec![0.0f64; ngrid];
-    for (p0, ra, ga, rb, gb) in parts {
+    let mut tau_a = if with_tau { vec![0.0f64; ngrid] } else { Vec::new() };
+    let mut tau_b = if with_tau { vec![0.0f64; ngrid] } else { Vec::new() };
+    for (p0, ra, ga, rb, gb, ta, tb) in parts {
         for (q, v) in ra.into_iter().enumerate() {
             let p = p0 + q;
             let ga_q = ga[q];
@@ -306,6 +358,10 @@ pub fn uks_rho_eao(chi0: &[f64], chi1: &[f64], ngrid: usize, nato: usize, dmat_a
             sigma_aa[p] = ga_q[0] * ga_q[0] + ga_q[1] * ga_q[1] + ga_q[2] * ga_q[2];
             sigma_bb[p] = gb_q[0] * gb_q[0] + gb_q[1] * gb_q[1] + gb_q[2] * gb_q[2];
             sigma_ab[p] = ga_q[0] * gb_q[0] + ga_q[1] * gb_q[1] + ga_q[2] * gb_q[2];
+            if with_tau {
+                tau_a[p] = ta[q];
+                tau_b[p] = tb[q];
+            }
         }
     }
     UksRho {
@@ -316,6 +372,8 @@ pub fn uks_rho_eao(chi0: &[f64], chi1: &[f64], ngrid: usize, nato: usize, dmat_a
         sigma_aa,
         sigma_bb,
         sigma_ab,
+        tau_a,
+        tau_b,
     }
 }
 
@@ -323,7 +381,7 @@ pub fn uks_rho_eao(chi0: &[f64], chi1: &[f64], ngrid: usize, nato: usize, dmat_a
 ///
 /// 每块只在显著轨道子空间上累加 `V_sig = χᵀ diag(w v_ρ) χ + …`，再散射回完整矩阵；
 /// 块内累加器按线程折叠（`fold`/`reduce`），避免把上千个`nato×nato` 临时矩阵同时留在内存里。
-pub fn rks_xcmat_eao(chi0: &[f64], chi1: &[f64], ngrid: usize, weits: &[f64], vrhos: &[f64], vsigmas: &[f64], rho1s: &[[f64; 3]], blocks: &Vec<GridBlock>) -> Array2<f64> {
+pub fn rks_xcmat_eao(chi0: &[f64], chi1: &[f64], ngrid: usize, weits: &[f64], vrhos: &[f64], vsigmas: &[f64], vtaus: &[f64], rho1s: &[[f64; 3]], blocks: &Vec<GridBlock>) -> Array2<f64> {
     // `chi0` 按 `[p * nato + i]` 存储（共 `ngrid * nato` 个元素），这里要的是 AO 数。
     let nato = chi0.len() / ngrid.max(1);
     let zero = || vec![0.0f64; nato * nato];
@@ -371,6 +429,26 @@ pub fn rks_xcmat_eao(chi0: &[f64], chi1: &[f64], ngrid: usize, weits: &[f64], vr
                     }
                 }
             }
+            // 动能密度（meta-GGA）部分：½ Σ_r ∇χᵀ diag(w v_τ) ∇χ
+            if !vtaus.is_empty() {
+                let wv: Vec<f64> = (blk.p0..blk.p1).map(|p| 0.5 * weits[p] * vtaus[p]).collect();
+                let wv_axis = ndarray::ArrayView1::from(&wv[..]).insert_axis(ndarray::Axis(1));
+                for r in 0..3 {
+                    let mut dbuf = vec![0.0f64; n * m];
+                    for q in 0..n {
+                        let src = (blk.p0 + q) * 3 * nato + r * nato;
+                        for (k, &i) in eaos.iter().enumerate() {
+                            dbuf[q * m + k] = chi1[src + i];
+                        }
+                    }
+                    let dchi = ndarray::ArrayView2::from_shape((n, m), &dbuf[..]).expect("chi1 形状错误");
+                    let mt = (&dchi * &wv_axis).t().dot(&dchi);
+                    let mts = mt.as_slice().expect("vtau 子块非连续");
+                    for k in 0..m * m {
+                        v[k] += mts[k];
+                    }
+                }
+            }
             // 散射回完整矩阵（原子轨道的下标在 sig 中升序）
             for (ki, &i) in eaos.iter().enumerate() {
                 let row = i * nato;
@@ -391,7 +469,21 @@ pub fn rks_xcmat_eao(chi0: &[f64], chi1: &[f64], ngrid: usize, weits: &[f64], vr
 }
 
 /// 显著 AO 路径下的 α/β 交换相关矩阵
-pub fn uks_xcmat_eao(chi0: &[f64], chi1: &[f64], ngrid: usize, weits: &[f64], blocks: &[GridBlock], rho: &UksRho, vr_a: &[f64], vr_b: &[f64], vs_aa: &[f64], vs_bb: &[f64], vs_ab: &[f64]) -> (Array2<f64>, Array2<f64>) {
+pub fn uks_xcmat_eao(
+    chi0: &[f64],
+    chi1: &[f64],
+    ngrid: usize,
+    weits: &[f64],
+    blocks: &[GridBlock],
+    rho: &UksRho,
+    vr_a: &[f64],
+    vr_b: &[f64],
+    vs_aa: &[f64],
+    vs_bb: &[f64],
+    vs_ab: &[f64],
+    vt_a: &[f64],
+    vt_b: &[f64],
+) -> (Array2<f64>, Array2<f64>) {
     let nato = chi0.len() / ngrid;
     let zero = || (vec![0.0f64; nato * nato], vec![0.0f64; nato * nato]);
     let acc = blocks
@@ -442,6 +534,37 @@ pub fn uks_xcmat_eao(chi0: &[f64], chi1: &[f64], ngrid: usize, weits: &[f64], bl
                     }
                 }
             }
+            // 动能密度（meta-GGA）部分：½ Σ_r ∇χᵀ diag(w v_τ) ∇χ（α/β 各一套）
+            if !vt_a.is_empty() || !vt_b.is_empty() {
+                for r in 0..3 {
+                    let mut dbuf = vec![0.0f64; n * m];
+                    for q in 0..n {
+                        let src = (blk.p0 + q) * 3 * nato + r * nato;
+                        for (k, &i) in eaos.iter().enumerate() {
+                            dbuf[q * m + k] = chi1[src + i];
+                        }
+                    }
+                    let dchi = ndarray::ArrayView2::from_shape((n, m), &dbuf[..]).expect("chi1 形状错误");
+                    if !vt_a.is_empty() {
+                        let wa: Vec<f64> = (blk.p0..blk.p1).map(|p| 0.5 * weits[p] * vt_a[p]).collect();
+                        let wa_axis = ndarray::ArrayView1::from(&wa[..]).insert_axis(ndarray::Axis(1));
+                        let mt = (&dchi * &wa_axis).t().dot(&dchi);
+                        let mts = mt.as_slice().expect("vtau 子块非连续");
+                        for k in 0..m * m {
+                            va[k] += mts[k];
+                        }
+                    }
+                    if !vt_b.is_empty() {
+                        let wb: Vec<f64> = (blk.p0..blk.p1).map(|p| 0.5 * weits[p] * vt_b[p]).collect();
+                        let wb_axis = ndarray::ArrayView1::from(&wb[..]).insert_axis(ndarray::Axis(1));
+                        let mt = (&dchi * &wb_axis).t().dot(&dchi);
+                        let mts = mt.as_slice().expect("vtau 子块非连续");
+                        for k in 0..m * m {
+                            vb[k] += mts[k];
+                        }
+                    }
+                }
+            }
             // 散射回完整矩阵
             for (ki, &i) in eaos.iter().enumerate() {
                 let row = i * nato;
@@ -481,6 +604,14 @@ pub fn rks_ele_eng(dmat: &Array2<f64>, hmat: &Array2<f64>, jmat: &Array2<f64>, k
     (dmat * hmat).sum() + (dmat * jmat).sum() * 0.5 - (dmat * kmat).sum() * exact_x * 0.25 + xc_eng
 }
 
+/// 使用已加权精确交换矩阵 `K_ex` 的闭壳层 KS 电子能量
+///
+/// 返回 `E = Tr(DH) + ½Tr(DJ) − ¼Tr(DK_ex) + E_xc`。全局杂化与 range-separated
+/// 泛函均可用同一个 `K_ex = w_full K_full + w_lr K_erf(ω)` 表示。
+pub fn rks_ele_eng_kex(dmat: &Array2<f64>, hmat: &Array2<f64>, jmat: &Array2<f64>, kex: &Array2<f64>, xc_eng: f64) -> f64 {
+    (dmat * hmat).sum() + (dmat * jmat).sum() * 0.5 - (dmat * kex).sum() * 0.25 + xc_eng
+}
+
 /// 根据开壳层 α/β 轨道密度与电子积分矩阵计算 KS 电子能量
 ///
 /// - `dmat`: 总密度矩阵，`D = D_α + D_β`
@@ -496,6 +627,14 @@ pub fn uks_ele_eng(dmat: &Array2<f64>, hmat: &Array2<f64>, jmat: &Array2<f64>, d
     (dmat * hmat).sum() + (dmat * jmat).sum() * 0.5 - ((dmat_a * kmat_a).sum() + (dmat_b * kmat_b).sum()) * exact_x * 0.5 + xc_eng
 }
 
+/// 使用已加权精确交换矩阵 `K_ex,α/β` 的开壳层 KS 电子能量
+///
+/// 返回 `E = Tr(DH) + ½Tr(DJ) − ½[Tr(D_α K_ex,α) + Tr(D_β K_ex,β)] + E_xc`。
+#[allow(clippy::too_many_arguments)]
+pub fn uks_ele_eng_kex(dmat: &Array2<f64>, hmat: &Array2<f64>, jmat: &Array2<f64>, dmat_a: &Array2<f64>, dmat_b: &Array2<f64>, kex_a: &Array2<f64>, kex_b: &Array2<f64>, xc_eng: f64) -> f64 {
+    (dmat * hmat).sum() + (dmat * jmat).sum() * 0.5 - ((dmat_a * kex_a).sum() + (dmat_b * kex_b).sum()) * 0.5 + xc_eng
+}
+
 pub fn rks_xc_eng(rho: &RksRho, zk: &Vec<f64>, weits: &Vec<f64>) -> f64 {
     (0..rho.rho.len()).map(|p| zk[p] * rho.rho[p] * weits[p]).sum()
 }
@@ -508,6 +647,8 @@ pub struct RksRho {
     pub rho: Vec<f64>,
     pub grad: Vec<[f64; 3]>,
     pub sigma: Vec<f64>,
+    /// 动能密度 τ = ½ Σ_{μν} D_{μν} ∇χ_μ·∇χ_ν（仅 meta-GGA 计算，否则为空）
+    pub tau: Vec<f64>,
 }
 
 /// 自旋分辨的格点密度信息（α/β 密度、梯度及梯度内积）
@@ -526,13 +667,17 @@ pub struct UksRho {
     pub sigma_bb: Vec<f64>,
     /// σ_αβ = ∇ρ_α·∇ρ_β
     pub sigma_ab: Vec<f64>,
+    /// α 动能密度 τ_α（仅 meta-GGA 计算，否则为空）
+    pub tau_a: Vec<f64>,
+    /// β 动能密度 τ_β（仅 meta-GGA 计算，否则为空）
+    pub tau_b: Vec<f64>,
 }
 
 /// Kohn-Sham（DFT）计算器，内部用 [`Spin`] 区分 RKS / UKS
 ///
 /// 双电子部分用解析高斯积分构造库伦/交换矩阵，交换相关部分在原子中心格点上做
-/// 数值积分。泛函由构造时的 [`XcFunc`] 指定；B3LYP 的局部相关采用 VWN3，与
-/// Gaussian 一致。闭壳层走 RKS 分支，开壳层走 UKS 分支，共用同一套格点与积分设置。
+/// 数值积分。泛函由构造时的 [`XcFunc`] 指定（全部由外部 `rsxcs` 求值）。闭壳层走
+/// RKS 分支，开壳层走 UKS 分支，共用同一套格点与积分设置。
 pub struct DFT<'m> {
     /// 分子结构引用
     pub mole: &'m Mole,
@@ -728,7 +873,7 @@ impl<'m> DFT<'m> {
     /// `T` 与 `χ`、`∇χ` 逐行点积得到 ρ 与 ∇ρ。相比逐点双重循环，
     /// 这样把 O(ngrid·nato²) 的乘法交给 BLAS 级的内核，且访存连续。
     pub fn calc_rho(&self, dmat: &Array2<f64>) -> RksRho {
-        rks_rho_eao(&self.chi0, &self.chi1, self.ngrid, self.nato, dmat, &self.blocks)
+        rks_rho_eao(&self.chi0, &self.chi1, self.ngrid, self.nato, dmat, &self.blocks, self.func.needs_tau())
     }
 
     // 计算交换相关矩阵
@@ -737,13 +882,18 @@ impl<'m> DFT<'m> {
     //
     // 分块写成矩阵乘法：
     //   V = χᵀ diag(w v_ρ) χ + 2 Σ_r [ (χ·w v_σ g_r)ᵀ ∂_rχ + 转置 ]
-    pub fn calc_xcmat(&self, vrhos: &[f64], vsigmas: &[f64], rho1s: &[[f64; 3]]) -> Array2<f64> {
-        rks_xcmat_eao(&self.chi0, &self.chi1, self.ngrid, &self.weits, vrhos, vsigmas, rho1s, &self.blocks)
+    pub fn calc_xcmat(&self, vrhos: &[f64], vsigmas: &[f64], vtaus: &[f64], rho1s: &[[f64; 3]]) -> Array2<f64> {
+        rks_xcmat_eao(&self.chi0, &self.chi1, self.ngrid, &self.weits, vrhos, vsigmas, vtaus, rho1s, &self.blocks)
     }
 
     /// 给定密度矩阵，返回格点上积分得到的电子数
     pub fn grid_ele(&self, dmat: &Array2<f64>) -> f64 {
-        let RksRho { rho: rho0s, grad: _rho1s, sigma: _sigmas } = self.calc_rho(dmat);
+        let RksRho {
+            rho: rho0s,
+            grad: _rho1s,
+            sigma: _sigmas,
+            tau: _tau,
+        } = self.calc_rho(dmat);
         (0..rho0s.len()).map(|p| rho0s[p] * self.weits[p]).sum()
     }
 
@@ -762,7 +912,8 @@ impl<'m> DFT<'m> {
         let [smat, tmat, vmat] = int_caler.mat1e([1, 1, 1], "raw");
         let time_int1e = t_int1e.elapsed();
         let t_int2e = Instant::now();
-        let engine = crate::rsint::Engine::new(mole, self.screen, self.max_mem);
+        let engine = Engine::new(mole, self.screen, self.max_mem);
+        let engine_lr = self.func.range_separation_omega().map(|omega| Engine::new_with_omega(mole, self.screen, self.max_mem, omega));
         let time_int2e = t_int2e.elapsed();
         log::info!(
             "双电子积分: {} 个壳层块, {:.2} GB{}",
@@ -770,13 +921,21 @@ impl<'m> DFT<'m> {
             engine.mem_bytes as f64 / 1e9,
             if engine.is_direct() { "（直接 SCF：不缓存积分）" } else { "" }
         );
+        if let Some(e) = &engine_lr {
+            log::info!(
+                "range-separated 交换积分: {} 个壳层块, {:.2} GB{}",
+                e.nblock,
+                e.mem_bytes as f64 / 1e9,
+                if e.is_direct() { "（直接 SCF）" } else { "" }
+            );
+        }
         let hmat = &tmat + &vmat; // 核心哈密顿矩阵
         let nato = smat.shape()[0];
         assert!(nocc <= nato, "基函数数量({nato})不足以容纳 {nocc} 个占据轨道");
         let xmat = maths::matrix_nhalf(&smat);
 
         let rsfun = RsXcs::with_func(self.func);
-        let exact_x = self.func.exact_x(); // 泛函里的精确(HF)交换比例 a_x
+        let (w_full, w_lr) = self.func.exchange_weights();
         let nuc_eng = mole.atoms.nuc_eng();
 
         // 初猜：按指定方法生成初始密度矩阵
@@ -802,10 +961,10 @@ impl<'m> DFT<'m> {
             let rho = self.calc_rho(&dmat);
             let t_rho = t_prof.elapsed();
             let t_prof = Instant::now();
-            let (zk, vrho, vsigma) = rsfun.run(&rho.rho, &rho.sigma);
+            let (zk, vrho, vsigma, vtau) = rsfun.run(&rho.rho, &rho.sigma, &rho.tau);
             let t_xcfun = t_prof.elapsed();
             let t_prof = Instant::now();
-            let xcmat = self.calc_xcmat(&vrho, &vsigma, &rho.grad);
+            let xcmat = self.calc_xcmat(&vrho, &vsigma, &vtau, &rho.grad);
             if std::env::var("RSWFN_PROF").is_ok() && i == 1 {
                 eprintln!(
                     "PROF grid: rho {:.2} s ({} pts), xcfun {:.2} s, xcmat {:.2} s",
@@ -819,14 +978,21 @@ impl<'m> DFT<'m> {
             time_grid += t_grid.elapsed();
 
             // 库伦/交换矩阵与 Fock 矩阵
-            // 精确交换按泛函系数 a_x 加入：F += -a_x * K/2
+            // 精确交换按加权 K_ex = w_full K_full + w_lr K_erf(ω) 加入：F += -0.5 K_ex
             let t_jk = Instant::now();
             let (jmat, kmat) = engine.jk(&dmat);
+            let kex = match &engine_lr {
+                Some(e) => {
+                    let (_, kmat_lr) = e.jk(&dmat);
+                    &kmat * w_full + &kmat_lr * w_lr
+                }
+                None => &kmat * w_full,
+            };
             time_jk += t_jk.elapsed();
-            let fmat = &hmat + &jmat - &kmat * (exact_x * 0.5) + &xcmat;
+            let fmat = &hmat + &jmat - &kex * 0.5 + &xcmat;
 
-            // 能量：Tr(DH) + 1/2 Tr(DJ) - a_x/4 Tr(DK) + E_xc（与当前密度一致）
-            let eng = rks_ele_eng(&dmat, &hmat, &jmat, &kmat, exact_x, xc_eng);
+            // 能量：Tr(DH) + 1/2 Tr(DJ) - 1/4 Tr(D K_ex) + E_xc（与当前密度一致）
+            let eng = rks_ele_eng_kex(&dmat, &hmat, &jmat, &kex, xc_eng);
             delta_eng = (eng - ele_eng).abs();
             log::info!("SCF 迭代 {i:>3}: 电子能量 = {eng:>18.10}  ΔE = {delta_eng:>9.2e}  E_xc = {xc_eng:>16.8}");
             ele_eng = eng;
@@ -899,11 +1065,11 @@ impl<'m> DFT<'m> {
 
     /// 自旋极化（开壳层，UKS）路径：与 RKS 共用同一套原子中心数值积分格点，
     /// α、β 两套密度各自自洽。库伦项用总密度，交换项按自旋分别处理，交换相关泛函走
-    /// [`RsXcs::run_spin`]（自旋极化版本，B3LYP 的局部相关仍为 VWN3）。
+    /// [`RsXcs::run_spin`]（自旋极化版本）。
     ///
     /// 计算所有格点处的 α/β 密度、梯度与梯度内积（UKS 路径）
     pub fn calc_rho_spin(&self, dmat_a: &Array2<f64>, dmat_b: &Array2<f64>) -> UksRho {
-        uks_rho_eao(&self.chi0, &self.chi1, self.grids.len(), self.nato, dmat_a, dmat_b, &self.blocks)
+        uks_rho_eao(&self.chi0, &self.chi1, self.grids.len(), self.nato, dmat_a, dmat_b, &self.blocks, self.func.needs_tau())
     }
 
     /// 计算 ⟨S²⟩ = s_z(s_z+1) + n_β − Tr(D_α S D_β S)
@@ -931,7 +1097,8 @@ impl<'m> DFT<'m> {
         let [smat, tmat, vmat] = int_caler.mat1e([1, 1, 1], "raw");
         let time_int1e = t_int1e.elapsed();
         let t_int2e = Instant::now();
-        let engine = crate::rsint::Engine::new(mole, self.screen, self.max_mem);
+        let engine = Engine::new(mole, self.screen, self.max_mem);
+        let engine_lr = self.func.range_separation_omega().map(|omega| Engine::new_with_omega(mole, self.screen, self.max_mem, omega));
         let time_int2e = t_int2e.elapsed();
         log::info!(
             "双电子积分: {} 个壳层块, {:.2} GB{}",
@@ -939,13 +1106,21 @@ impl<'m> DFT<'m> {
             engine.mem_bytes as f64 / 1e9,
             if engine.is_direct() { "（直接 SCF：不缓存积分）" } else { "" }
         );
+        if let Some(e) = &engine_lr {
+            log::info!(
+                "range-separated 交换积分: {} 个壳层块, {:.2} GB{}",
+                e.nblock,
+                e.mem_bytes as f64 / 1e9,
+                if e.is_direct() { "（直接 SCF）" } else { "" }
+            );
+        }
         let hmat = &tmat + &vmat;
         let nato = smat.shape()[0];
         assert!(nela <= nato && nelb <= nato, "基函数数量({nato})不足以容纳占据轨道");
         let xmat = maths::matrix_nhalf(&smat);
 
         let rsfun = RsXcs::with_func(self.func);
-        let exact_x = self.func.exact_x();
+        let (w_full, w_lr) = self.func.exchange_weights();
         let nuc_eng = mole.atoms.nuc_eng();
 
         // 初猜：按指定方法生成 α/β 初始密度矩阵
@@ -973,20 +1148,27 @@ impl<'m> DFT<'m> {
             let dmat = &dmat_a + &dmat_b;
             let t_grid = Instant::now();
             let rho = self.calc_rho_spin(&dmat_a, &dmat_b);
-            let (zk, vr_a, vr_b, vs_aa, vs_bb, vs_ab) = rsfun.run_spin(&rho.rho_a, &rho.rho_b, &rho.sigma_aa, &rho.sigma_bb, &rho.sigma_ab);
-            let (xc_a, xc_b) = uks_xcmat_eao(&self.chi0, &self.chi1, ngrid, &self.weits, &self.blocks, &rho, &vr_a, &vr_b, &vs_aa, &vs_bb, &vs_ab);
+            let (zk, vr_a, vr_b, vs_aa, vs_bb, vs_ab, vt_a, vt_b) = rsfun.run_spin(&rho.rho_a, &rho.rho_b, &rho.sigma_aa, &rho.sigma_bb, &rho.sigma_ab, &rho.tau_a, &rho.tau_b);
+            let (xc_a, xc_b) = uks_xcmat_eao(&self.chi0, &self.chi1, ngrid, &self.weits, &self.blocks, &rho, &vr_a, &vr_b, &vs_aa, &vs_bb, &vs_ab, &vt_a, &vt_b);
             xc_eng = uks_xc_eng(&rho, &zk, &self.weits);
             time_grid += t_grid.elapsed();
 
-            // 库伦项用总密度，交换项按自旋分别处理；精确交换按 a_x 加入
+            // 库伦项用总密度，交换项按自旋分别处理；精确交换按加权 K_ex 加入
             let t_jk = Instant::now();
             let (jmat, kmat_a, kmat_b) = engine.jk_spin(&dmat, &dmat_a, &dmat_b);
+            let (kex_a, kex_b) = match &engine_lr {
+                Some(e) => {
+                    let (_, ka_lr, kb_lr) = e.jk_spin(&dmat, &dmat_a, &dmat_b);
+                    (&kmat_a * w_full + &ka_lr * w_lr, &kmat_b * w_full + &kb_lr * w_lr)
+                }
+                None => (&kmat_a * w_full, &kmat_b * w_full),
+            };
             time_jk += t_jk.elapsed();
-            let fmat_a = &hmat + &jmat - &kmat_a * exact_x + &xc_a;
-            let fmat_b = &hmat + &jmat - &kmat_b * exact_x + &xc_b;
+            let fmat_a = &hmat + &jmat - &kex_a + &xc_a;
+            let fmat_b = &hmat + &jmat - &kex_b + &xc_b;
 
-            // 能量：Tr(D_tot H) + ½Tr(D_tot J) − ½ a_x [Tr(D_a K_a) + Tr(D_b K_b)] + E_xc
-            let eng = uks_ele_eng(&dmat, &hmat, &jmat, &dmat_a, &dmat_b, &kmat_a, &kmat_b, exact_x, xc_eng);
+            // 能量：Tr(D_tot H) + ½Tr(D_tot J) − ½ [Tr(D_a K_ex,a) + Tr(D_b K_ex,b)] + E_xc
+            let eng = uks_ele_eng_kex(&dmat, &hmat, &jmat, &dmat_a, &dmat_b, &kex_a, &kex_b, xc_eng);
             delta_eng = (eng - ele_eng).abs();
             log::info!("SCF 迭代 {i:>3}: 电子能量 = {eng:>18.10}  ΔE = {delta_eng:>9.2e}  E_xc = {xc_eng:>16.8}");
             ele_eng = eng;

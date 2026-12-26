@@ -30,7 +30,7 @@ use crate::props::atomprop;
 use crate::props::gridprop;
 use crate::props::gridprop::wfnfunc;
 use crate::props::orbtprop::mocv;
-use crate::rsint::RsInt;
+use crate::rsint::{Engine, RsInt};
 use crate::rsxcs::{RsXcs, XcFunc};
 
 use super::diis::Diis;
@@ -53,7 +53,7 @@ fn submat(mat: &Array2<f64>, idx: &[usize]) -> Array2<f64> {
 /// `V_ij = Σ_p w_p [ φ_i φ_j v_ρ + 2 v_σ ∇ρ·(φ_i ∇φ_j + φ_j ∇φ_i) ]`，
 /// 与完整的 KS 格点积分相同，只是原子轨道换成 π 约化基（`chi0`/`chi1` 的宽度为
 /// `n = npi`）。
-fn grid_xcmat_ato(chi0: &[f64], chi1: &[f64], ngrid: usize, n: usize, weits: &[f64], vrhos: &[f64], vsigmas: &[f64], rho1s: &[[f64; 3]]) -> Array2<f64> {
+fn grid_xcmat_ato(chi0: &[f64], chi1: &[f64], ngrid: usize, n: usize, weits: &[f64], vrhos: &[f64], vsigmas: &[f64], vtaus: &[f64], rho1s: &[[f64; 3]]) -> Array2<f64> {
     let nb = super::ks::GridBlock::batch_size(n);
     let nchunk = ngrid.div_ceil(nb);
     let parts: Vec<Array2<f64>> = (0..nchunk)
@@ -83,6 +83,21 @@ fn grid_xcmat_ato(chi0: &[f64], chi1: &[f64], ngrid: usize, n: usize, weits: &[f
                 let mm = xb.t().dot(&dchi);
                 v.scaled_add(2.0, &mm);
                 v.scaled_add(2.0, &mm.t());
+            }
+            // 动能密度（meta-GGA）部分：½ Σ_r ∇χᵀ diag(w v_τ) ∇χ
+            if !vtaus.is_empty() {
+                let wv: Vec<f64> = (p0..p1).map(|p| 0.5 * weits[p] * vtaus[p]).collect();
+                let wv_axis = ndarray::ArrayView1::from(&wv[..]).insert_axis(ndarray::Axis(1));
+                for r in 0..3 {
+                    let mut dbuf = vec![0.0f64; m * n];
+                    for q in 0..m {
+                        let src = (p0 + q) * 3 * n + r * n;
+                        dbuf[q * n..(q + 1) * n].copy_from_slice(&chi1[src..src + n]);
+                    }
+                    let dchi = ndarray::ArrayView2::from_shape((m, n), &dbuf[..]).expect("chi1 形状错误");
+                    let mt = (&dchi * &wv_axis).t().dot(&dchi);
+                    v += &mt;
+                }
             }
             v
         })
@@ -522,17 +537,17 @@ impl<'m> LKS<'m> {
         nele.max(2)
     }
 
-    /// 计算所有格点处 π 电子密度、密度梯度与 |∇ρ|²
-    fn calc_rho(&self, dmat: &Array2<f64>) -> (Vec<f64>, Vec<[f64; 3]>, Vec<f64>) {
-        let rho = super::ks::rks_rho_eao(&self.chi0, &self.chi1, self.grids.len(), self.npi, dmat, &self.blocks);
-        (rho.rho, rho.grad, rho.sigma)
+    /// 计算所有格点处 π 电子密度、密度梯度、|∇ρ|² 与（meta-GGA 时）动能密度
+    fn calc_rho(&self, dmat: &Array2<f64>) -> super::ks::RksRho {
+        super::ks::rks_rho_eao(&self.chi0, &self.chi1, self.grids.len(), self.npi, dmat, &self.blocks, self.func.needs_tau())
     }
 
     /// 由格点上的交换相关势构造交换相关矩阵（π 约化维度）
     ///
-    /// `V_ij = Σ_p w_p [ φ_i φ_j v_ρ + 2 v_σ ∇ρ·(φ_i ∇φ_j + φ_j ∇φ_i) ]`
-    fn calc_xcmat(&self, vrhos: &[f64], vsigmas: &[f64], rho1s: &[[f64; 3]]) -> Array2<f64> {
-        grid_xcmat_ato(&self.chi0, &self.chi1, self.grids.len(), self.npi, &self.weits, vrhos, vsigmas, rho1s)
+    /// `V_ij = Σ_p w_p [ φ_i φ_j v_ρ + 2 v_σ ∇ρ·(φ_i ∇φ_j + φ_j ∇φ_i) ]
+    ///          + ½ Σ_p w_p v_τ ∇φ_i·∇φ_j`
+    fn calc_xcmat(&self, vrhos: &[f64], vsigmas: &[f64], vtaus: &[f64], rho1s: &[[f64; 3]]) -> Array2<f64> {
+        grid_xcmat_ato(&self.chi0, &self.chi1, self.grids.len(), self.npi, &self.weits, vrhos, vsigmas, vtaus, rho1s)
     }
 
     /// 执行局部坐标系 π-only KS 自洽场计算
@@ -556,15 +571,20 @@ impl<'m> LKS<'m> {
         // 局部坐标系后只保留 π 分量，直接得到 nπ 维的双电子积分
         // （不再做全维 4 指标变换，也不再需要完整 Mat2e）。
         let t_int2e = Instant::now();
-        let emat = {
-            let engine = crate::rsint::Engine::new(mole, self.screen, self.max_mem);
+        let (emat, emat_lr) = {
+            let engine = Engine::new(mole, self.screen, self.max_mem);
             log::info!(
                 "双电子积分: {} 个壳层块, {:.2} GB{}",
                 engine.nblock,
                 engine.mem_bytes as f64 / 1e9,
                 if engine.is_direct() { "（直接模式：不缓存积分）" } else { "" }
             );
-            engine.mat2e_local_pi(&self.ts, &self.pi_comp, npi)
+            let emat = engine.mat2e_local_pi(&self.ts, &self.pi_comp, npi);
+            let emat_lr = self
+                .func
+                .range_separation_omega()
+                .map(|omega| Engine::new_with_omega(mole, self.screen, self.max_mem, omega).mat2e_local_pi(&self.ts, &self.pi_comp, npi));
+            (emat, emat_lr)
         };
         let time_int2e = t_int2e.elapsed();
 
@@ -584,7 +604,7 @@ impl<'m> LKS<'m> {
         let mut obt_engs: Vec<f64> = Vec::new();
 
         let rsfun = RsXcs::with_func(self.func);
-        let exact_x = self.func.exact_x();
+        let (w_full, w_lr) = self.func.exchange_weights();
         let nuc_eng = self.nuc_eng();
 
         let mut ele_eng = f64::INFINITY;
@@ -596,17 +616,24 @@ impl<'m> LKS<'m> {
         let t_scf = Instant::now();
         for i in 1..=self.max_iter {
             niter = i;
-            // 格点上的密度与梯度
-            let (rho0s, rho1s, sigmas) = self.calc_rho(&dmat);
-            let (zk, vrho, vsigma) = rsfun.run(&rho0s, &sigmas);
-            let xcmat = self.calc_xcmat(&vrho, &vsigma, &rho1s);
-            xc_eng = (0..rho0s.len()).map(|p| zk[p] * rho0s[p] * self.weits[p]).sum();
+            // 格点上的密度、梯度与（meta-GGA 时）动能密度
+            let rho = self.calc_rho(&dmat);
+            let (zk, vrho, vsigma, vtau) = rsfun.run(&rho.rho, &rho.sigma, &rho.tau);
+            let xcmat = self.calc_xcmat(&vrho, &vsigma, &vtau, &rho.grad);
+            xc_eng = (0..rho.rho.len()).map(|p| zk[p] * rho.rho[p] * self.weits[p]).sum();
 
             // 库伦/交换矩阵与 Fock 矩阵
             let (jmat, kmat) = crate::rsint::jk_mat(&dmat, &emat);
-            let fmat = &hmat + &jmat - &kmat * (exact_x * 0.5) + &xcmat;
+            let kex = match &emat_lr {
+                Some(e) => {
+                    let (_, k_lr) = crate::rsint::jk_mat(&dmat, e);
+                    &kmat * w_full + &k_lr * w_lr
+                }
+                None => &kmat * w_full,
+            };
+            let fmat = &hmat + &jmat - &kex * 0.5 + &xcmat;
 
-            let eng = super::ks::rks_ele_eng(&dmat, &hmat, &jmat, &kmat, exact_x, xc_eng);
+            let eng = super::ks::rks_ele_eng_kex(&dmat, &hmat, &jmat, &kex, xc_eng);
             delta_eng = (eng - ele_eng).abs();
             log::info!("LKS 迭代 {i:>3}: π 电子能量 = {eng:>18.10}  ΔE = {delta_eng:>9.2e}  E_xc = {xc_eng:>16.8}");
             ele_eng = eng;

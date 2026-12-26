@@ -5,7 +5,7 @@ use rswfn_api::props::moleprop::aromacity;
 /// 非法环输入（非简单环 / 越界 / 重复原子）应返回错误；无指定环时返回全分子非氢键统计。
 #[test]
 fn test_pisd_benzene() {
-    let mole = Mole::from_file("moles/C6H6.fch");
+    let mole = Mole::from_file("../moles/C6H6.fch");
     let rings = mole.rings();
     assert_eq!(rings.len(), 1, "苯应检测到 1 个环");
     let caler = aromacity::Calculator::new(&mole);
@@ -52,7 +52,7 @@ fn test_pisd_benzene() {
 /// 苯酚环（取代基破坏均匀性）：PISD 应大于 0，量级与环键级涨落相符。
 #[test]
 fn test_pisd_phenol() {
-    let mole = Mole::from_file("moles/phenol.fch");
+    let mole = Mole::from_file("../moles/phenol.fch");
     let rings = mole.rings();
     assert!(!rings.is_empty(), "苯酚应检测到环");
     let caler = aromacity::Calculator::new(&mole);

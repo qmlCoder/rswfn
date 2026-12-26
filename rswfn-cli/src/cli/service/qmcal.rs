@@ -237,11 +237,11 @@ pub fn dft_with(input: &Path, basis: Option<&str>, func: &str, output: Option<&P
     let (mole, from_path) = load_calc_mole(input, basis)?;
     let t_load = t_load.elapsed();
 
-    let xc = XcFunc::from_name(func).ok_or_else(|| format!("未知的交换相关泛函: {func}（可用: {}）", supported_names().join(", ")))?;
+    let xc = XcFunc::from_name(func).ok_or_else(|| format!("未知的交换相关泛函: {func}（可用: {}）", supported_names().join("、")))?;
     if xc.is_hf() {
         return Err("hf 不是 DFT 泛函；Hartree-Fock 请用 `qmcal hf`（不需要格点积分）。".to_string());
     }
-    let func_name = xc.name().to_uppercase();
+    let func_name = xc.name();
     let [nela, nelb] = mole.atoms.neles;
 
     let is_open = nela != nelb;
@@ -312,11 +312,11 @@ pub fn lks_with(input: &Path, basis: Option<&str>, func: &str, npi_elec: Option<
     let (mole, from_path) = load_calc_mole(input, basis)?;
     let t_load = t_load.elapsed();
 
-    let xc = XcFunc::from_name(func).ok_or_else(|| format!("未知的交换相关泛函: {func}（可用: {}）", supported_names().join(", ")))?;
+    let xc = XcFunc::from_name(func).ok_or_else(|| format!("未知的交换相关泛函: {func}（可用: {}）", supported_names().join("、")))?;
     if xc.is_hf() {
         return Err("hf 不是 DFT 泛函；Hartree-Fock 请用 `qmcal hf`（不需要格点积分）。".to_string());
     }
-    let func_name = xc.name().to_uppercase();
+    let func_name = xc.name();
     let [nela, nelb] = mole.atoms.neles;
     if nela != nelb {
         return Err(format!("qmcal lks 目前仅支持闭壳层体系（α {nela} ≠ β {nelb}）"));
@@ -407,21 +407,23 @@ pub fn lks_with(input: &Path, basis: Option<&str>, func: &str, npi_elec: Option<
 
 /// 解析 π-KS 使用的泛函：优先用 `--func`，否则从来源文件头读取
 fn pi_ks_func(mole: &Mole, func: Option<&str>) -> ServiceResult<XcFunc> {
-    if let Some(name) = func {
-        return XcFunc::from_name(name).ok_or_else(|| format!("未知的交换相关泛函: {name}（可用: hf、{}）", supported_names().join("、")));
-    }
-    let path = mole.path.as_deref().ok_or("分子没有来源文件路径，无法读取泛函；请用 -f 指定泛函")?;
-    let lower = path.to_lowercase();
-    let job = if lower.ends_with(".log") || lower.ends_with(".out") {
-        LogReader::new(path).read_gau_job()
-    } else if lower.ends_with(".fch") || lower.ends_with(".fchk") {
-        FchReader::new(path).read_gau_job()
+    let xc = if let Some(name) = func {
+        XcFunc::from_name(name).ok_or_else(|| format!("未知的交换相关泛函: {name}（可用: {}、hf）", supported_names().join("、")))?
     } else {
-        None
+        let path = mole.path.as_deref().ok_or("分子没有来源文件路径，无法读取泛函；请用 -f 指定泛函")?;
+        let lower = path.to_lowercase();
+        let job = if lower.ends_with(".log") || lower.ends_with(".out") {
+            LogReader::new(path).read_gau_job()
+        } else if lower.ends_with(".fch") || lower.ends_with(".fchk") {
+            FchReader::new(path).read_gau_job()
+        } else {
+            None
+        };
+        let job = job.ok_or("无法从文件头解析泛函；请用 -f 指定泛函（如 B3LYP、PBE0、hf）")?;
+        let name = job.functional.ok_or("文件中未识别到交换相关泛函；请用 -f 指定泛函（如 B3LYP、PBE0、hf）")?;
+        XcFunc::from_name(&name).ok_or_else(|| format!("文件中的泛函不受支持: {name}；请用 -f 指定泛函"))?
     };
-    let job = job.ok_or("无法从文件头解析泛函；请用 -f 指定泛函（如 b3lyp、pbe0、hf）")?;
-    let name = job.functional.ok_or("文件中未识别到交换相关泛函；请用 -f 指定泛函（如 b3lyp、pbe0、hf）")?;
-    XcFunc::from_name(&name).ok_or_else(|| format!("文件中的泛函不受支持: {name}；请用 -f 指定泛函"))
+    Ok(xc)
 }
 
 /// 解析多块约束字符串，如 `1-2:2;3-4:2;5-6:2`（原子 1 基，分号分隔块，`:` 后为可选总电子数）
@@ -496,7 +498,7 @@ pub fn pi_ks(input: &Path, func: Option<&str>, atoms: Option<&str>, localized_at
     let mole = super::load_mole(input)?;
     require_coefs(&mole)?;
     let xc = pi_ks_func(&mole, func)?;
-    let func_name = xc.name().to_uppercase();
+    let func_name = xc.name();
     let [nela, nelb] = mole.atoms.neles;
     let is_open = nela != nelb;
     let nato_car = mole.basis().shls.nato("car");
@@ -554,9 +556,9 @@ pub fn pi_ks(input: &Path, func: Option<&str>, atoms: Option<&str>, localized_at
 
         let mut breakdown = Table::new(vec![Column::left("能量分量"), Column::left("表达式"), Column::right("离域态"), Column::right("全定域态"), Column::right("多块态")]);
         let rows = [
-            ("核心部分", "Tr(D_π H) + Tr(D_π J_σ) − a_x Σ_σ Tr(D_π^σ K_σ^σ)", res.mo.e_core, res.ao.e_core, res.blocks.e_core),
+            ("核心部分", "Tr(D_π H) + Tr(D_π J_σ) − Σ_σ Tr(D_π^σ K_ex,σ^σ)", res.mo.e_core, res.ao.e_core, res.blocks.e_core),
             ("π-π 库仑", "½ Tr(D_π J_π)", res.mo.e_j, res.ao.e_j, res.blocks.e_j),
-            ("π-π 精确交换", "−(a_x/2) Σ_σ Tr(D_π^σ K[D_π^σ])", res.mo.e_k, res.ao.e_k, res.blocks.e_k),
+            ("π-π 精确交换", "−(1/2) Σ_σ Tr(D_π^σ K_ex[D_π^σ])", res.mo.e_k, res.ao.e_k, res.blocks.e_k),
             ("总密度 XC", "E_xc[ρ_π + ρ_σ]", res.mo.e_xc_tot, res.ao.e_xc_tot, res.blocks.e_xc_tot),
             ("σ 背景 XC", "E_xc[ρ_σ]", res.mo.e_xc_sigma, res.ao.e_xc_sigma, res.blocks.e_xc_sigma),
             ("嵌入 π 能量", "E_emb", res.mo.e_emb, res.ao.e_emb, res.blocks.e_emb),
@@ -622,9 +624,9 @@ pub fn pi_ks(input: &Path, func: Option<&str>, atoms: Option<&str>, localized_at
 
     let mut breakdown = Table::new(vec![Column::left("能量分量"), Column::left("表达式"), Column::right("离域/指定态"), Column::right("全定域态")]);
     let rows = [
-        ("核心部分", "Tr(D_π H) + Tr(D_π J_σ) − a_x Σ_σ Tr(D_π^σ K_σ^σ)", res.mo.e_core, res.ao.e_core),
+        ("核心部分", "Tr(D_π H) + Tr(D_π J_σ) − Σ_σ Tr(D_π^σ K_ex,σ^σ)", res.mo.e_core, res.ao.e_core),
         ("π-π 库仑", "½ Tr(D_π J_π)", res.mo.e_j, res.ao.e_j),
-        ("π-π 精确交换", "−(a_x/2) Σ_σ Tr(D_π^σ K[D_π^σ])", res.mo.e_k, res.ao.e_k),
+        ("π-π 精确交换", "−(1/2) Σ_σ Tr(D_π^σ K_ex[D_π^σ])", res.mo.e_k, res.ao.e_k),
         ("总密度 XC", "E_xc[ρ_π + ρ_σ]", res.mo.e_xc_tot, res.ao.e_xc_tot),
         ("σ 背景 XC", "E_xc[ρ_σ]", res.mo.e_xc_sigma, res.ao.e_xc_sigma),
         ("嵌入 π 能量", "E_emb", res.mo.e_emb, res.ao.e_emb),
@@ -704,25 +706,37 @@ pub fn basis_list() -> ServiceResult<Report> {
     Ok(report.note("用法: 在 qmcal hf / dft / lks 中用 -b <基组名|基组文件> 指定；不指定则用输入文件自带的基组"))
 }
 
-/// 列出全部交换相关泛函（内置名 + 外部 libxc 名）
+/// 列出全部交换相关泛函（常用 DFT 泛函，全部来自外部 rsxcs）
 pub fn func_list() -> ServiceResult<Report> {
-    let mut report = Report::new("支持的交换相关泛函");
+    let infos = rsxcs::func_infos();
+    let mut report = Report::new(format!("支持的交换相关泛函（{} 个常用 DFT 泛函，全部来自外部 rsxcs）", infos.len()));
 
-    let mut builtin = Table::new(vec![Column::left("内置名"), Column::left("说明")]);
-    for func in XcFunc::ALL {
-        builtin.push_row([func.name(), func.describe()]);
+    let mut table = Table::new(vec![Column::left("名称"), Column::left("家族"), Column::left("精确交换"), Column::left("说明")]);
+    for info in &infos {
+        let exact = if !info.hybrid {
+            "-".to_string()
+        } else if info.range_separated {
+            format!("α={:.3}, β={:.3}, ω={:.4}", info.cam_alpha, info.cam_beta, info.cam_omega)
+        } else {
+            format!("{:.3}", info.exact_x)
+        };
+        let note = if info.range_separated {
+            "range-separated 杂化（仅 XC 部分，不含经验色散）"
+        } else if info.needs_tau {
+            if info.hybrid { "meta-GGA 杂化，需要 τ" } else { "meta-GGA 纯泛函，需要 τ" }
+        } else if info.hybrid {
+            "全局杂化"
+        } else {
+            "半局域泛函"
+        };
+        table.push_row([info.name.to_string(), info.family.to_string(), exact, note.to_string()]);
     }
-    report.tables.push(builtin);
+    report.tables.push(table);
 
-    let external = rsxcs::external_funcs();
-    if !external.is_empty() {
-        let mut table = Table::new(vec![Column::left("libxc 名称"), Column::left("家族"), Column::left("类型"), Column::left("说明")]);
-        for func in &external {
-            table.push_row([func.name, func.family, func.kind, func.description]);
-        }
-        report.tables.push(table);
-    }
-
-    report.notes.push("用法: rswfn qmcal dft -i <文件> -f <泛函名>（默认 b3lyp）".to_string());
+    report.notes.push("名称不区分大小写与连字符/下划线（如 m06l、M06-2X、wb97x-d 均可）；不接受 libxc 短名".to_string());
+    report.notes.push("wB97XD 精确交换为 (α+β)K_full + (−β)K_erf(ω)；能量不含经验色散项".to_string());
+    report
+        .notes
+        .push("用法: rswfn qmcal dft -i <文件> -f <泛函名>（默认 b3lyp；hf 仅用于能量分解，HF SCF 请用 `qmcal hf`）".to_string());
     Ok(report)
 }

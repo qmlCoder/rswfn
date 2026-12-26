@@ -428,15 +428,21 @@ struct PiSetup<'m> {
     smat: Array2<f64>,
     hmat: Array2<f64>,
     emat: rsint::Mat2e,
+    emat_lr: Option<rsint::Mat2e>,
     v_j_sig: Array2<f64>,
     v_k_sig_a: Array2<f64>,
     v_k_sig_b: Array2<f64>,
+    v_k_sig_lr_a: Option<Array2<f64>>,
+    v_k_sig_lr_b: Option<Array2<f64>>,
     rho_sig_a: Vec<f64>,
     rho_sig_b: Vec<f64>,
     grad_sig_a: Vec<[f64; 3]>,
     grad_sig_b: Vec<[f64; 3]>,
+    tau_sig_a: Vec<f64>,
+    tau_sig_b: Vec<f64>,
     e_xc_sig: f64,
-    exact_x: f64,
+    w_full: f64,
+    w_lr: f64,
     npi_elec_a: f64,
     npi_elec_b: f64,
     atm_of_pi: Vec<usize>,
@@ -461,7 +467,8 @@ impl<'m> PiSetup<'m> {
     fn eval(&self, dmat_a: &Array2<f64>, dmat_b: &Array2<f64>, rsfun: &RsXcs) -> EvalOut {
         let npi = self.lks.npi;
         let ngrid = self.lks.grids.len();
-        let rho_pi = ks::uks_rho_eao(&self.lks.chi0, &self.lks.chi1, ngrid, npi, dmat_a, dmat_b, &self.lks.blocks);
+        let need_tau = self.func.needs_tau();
+        let rho_pi = ks::uks_rho_eao(&self.lks.chi0, &self.lks.chi1, ngrid, npi, dmat_a, dmat_b, &self.lks.blocks, need_tau);
 
         // 总密度 = π + 冻结 σ；梯度相加后重新算 σ_αα, σ_ββ, σ_αβ
         let mut rho_a = vec![0.0; ngrid];
@@ -490,7 +497,13 @@ impl<'m> PiSetup<'m> {
             s_bb[p] = gb[0] * gb[0] + gb[1] * gb[1] + gb[2] * gb[2];
             s_ab[p] = ga[0] * gb[0] + ga[1] * gb[1] + ga[2] * gb[2];
         }
-        let (zk, vr_a, vr_b, vs_aa, vs_bb, vs_ab) = rsfun.run_spin(&rho_a, &rho_b, &s_aa, &s_bb, &s_ab);
+        let (tau_a, tau_b) = if need_tau {
+            let ta: Vec<f64> = (0..ngrid).map(|p| rho_pi.tau_a[p] + self.tau_sig_a[p]).collect();
+            let tb: Vec<f64> = (0..ngrid).map(|p| rho_pi.tau_b[p] + self.tau_sig_b[p]).collect();
+            (ta, tb)
+        } else {
+            (Vec::new(), Vec::new())
+        };
         let rho_tot = UksRho {
             rho_a,
             rho_b,
@@ -499,23 +512,52 @@ impl<'m> PiSetup<'m> {
             sigma_aa: s_aa,
             sigma_bb: s_bb,
             sigma_ab: s_ab,
+            tau_a,
+            tau_b,
         };
-        let (xc_a, xc_b) = ks::uks_xcmat_eao(&self.lks.chi0, &self.lks.chi1, ngrid, &self.lks.weits, &self.lks.blocks, &rho_tot, &vr_a, &vr_b, &vs_aa, &vs_bb, &vs_ab);
+        let (zk, vr_a, vr_b, vs_aa, vs_bb, vs_ab, vt_a, vt_b) = rsfun.run_spin(&rho_tot.rho_a, &rho_tot.rho_b, &rho_tot.sigma_aa, &rho_tot.sigma_bb, &rho_tot.sigma_ab, &rho_tot.tau_a, &rho_tot.tau_b);
+        let (xc_a, xc_b) = ks::uks_xcmat_eao(
+            &self.lks.chi0,
+            &self.lks.chi1,
+            ngrid,
+            &self.lks.weits,
+            &self.lks.blocks,
+            &rho_tot,
+            &vr_a,
+            &vr_b,
+            &vs_aa,
+            &vs_bb,
+            &vs_ab,
+            &vt_a,
+            &vt_b,
+        );
         let e_xc_tot = ks::uks_xc_eng(&rho_tot, &zk, &self.lks.weits);
 
         let d_tot = dmat_a + dmat_b;
         let (j_pi, _) = rsint::jk_mat(&d_tot, &self.emat);
-        let (_j_a, k_pi_a) = rsint::jk_mat(dmat_a, &self.emat);
-        let (_j_b, k_pi_b) = rsint::jk_mat(dmat_b, &self.emat);
+        let (_j_a, k_pi_a_full) = rsint::jk_mat(dmat_a, &self.emat);
+        let (_j_b, k_pi_b_full) = rsint::jk_mat(dmat_b, &self.emat);
 
-        let ax = self.exact_x;
-        let f_a = &self.hmat + &self.v_j_sig - &self.v_k_sig_a * ax + &j_pi - &k_pi_a * ax + &xc_a;
-        let f_b = &self.hmat + &self.v_j_sig - &self.v_k_sig_b * ax + &j_pi - &k_pi_b * ax + &xc_b;
+        // 精确交换矩阵 K_ex = w_full * K_full + w_lr * K_erf(ω)
+        let (k_pi_a, k_pi_b) = match &self.emat_lr {
+            Some(e) => {
+                let (_, ka_lr) = rsint::jk_mat(dmat_a, e);
+                let (_, kb_lr) = rsint::jk_mat(dmat_b, e);
+                (&k_pi_a_full * self.w_full + &ka_lr * self.w_lr, &k_pi_b_full * self.w_full + &kb_lr * self.w_lr)
+            }
+            None => (&k_pi_a_full * self.w_full, &k_pi_b_full * self.w_full),
+        };
+        let (k_sig_a, k_sig_b) = match (&self.v_k_sig_lr_a, &self.v_k_sig_lr_b) {
+            (Some(ka_lr), Some(kb_lr)) => (&self.v_k_sig_a * self.w_full + ka_lr * self.w_lr, &self.v_k_sig_b * self.w_full + kb_lr * self.w_lr),
+            _ => (&self.v_k_sig_a * self.w_full, &self.v_k_sig_b * self.w_full),
+        };
+        let f_a = &self.hmat + &self.v_j_sig - &k_sig_a + &j_pi - &k_pi_a + &xc_a;
+        let f_b = &self.hmat + &self.v_j_sig - &k_sig_b + &j_pi - &k_pi_b + &xc_b;
 
         let tr = |a: &Array2<f64>, b: &Array2<f64>| -> f64 { (a * b).sum() };
-        let e_core = tr(&d_tot, &self.hmat) + tr(&d_tot, &self.v_j_sig) - ax * (tr(dmat_a, &self.v_k_sig_a) + tr(dmat_b, &self.v_k_sig_b));
+        let e_core = tr(&d_tot, &self.hmat) + tr(&d_tot, &self.v_j_sig) - (tr(dmat_a, &k_sig_a) + tr(dmat_b, &k_sig_b));
         let e_j = 0.5 * tr(&d_tot, &j_pi);
-        let e_k = -0.5 * ax * (tr(dmat_a, &k_pi_a) + tr(dmat_b, &k_pi_b));
+        let e_k = -0.5 * (tr(dmat_a, &k_pi_a) + tr(dmat_b, &k_pi_b));
         let e_emb = e_core + e_j + e_k + e_xc_tot - self.e_xc_sig;
         EvalOut {
             f_a,
@@ -917,6 +959,19 @@ fn build_setup<'m>(mole: &'m Mole, func: XcFunc, nrad: usize, lsph: usize, scree
     let v_k_sig_a = b.t().dot(&k_sig_a).dot(&b);
     let v_k_sig_b = b.t().dot(&k_sig_b).dot(&b);
 
+    // range-separated（erf）交换积分：仅当泛函需要时构建
+    let (emat_lr, v_k_sig_lr_a, v_k_sig_lr_b) = match func.range_separation_omega() {
+        Some(omega) => {
+            let e = Engine::new_with_omega(mole, screen, max_mem, omega);
+            let emat_lr = e.mat2e_local_pi(&lks.ts, &lks.pi_comp, npi);
+            let (_, ka, kb) = e.jk_spin(&d_sig_tot, &d_sig_a, &d_sig_b);
+            let va = b.t().dot(&ka).dot(&b);
+            let vb = b.t().dot(&kb).dot(&b);
+            (Some(emat_lr), Some(va), Some(vb))
+        }
+        None => (None, None, None),
+    };
+
     // 5. σ 在格点上的 α/β 密度、梯度与 E_xc[ρ_σ]（网格参数与 LKS 相同）
     let dft = DFT::new(mole, func, nrad, lsph, false, Guess::Sad, Spin::Uks);
     if dft.grids.len() != lks.grids.len() || dft.grids.iter().zip(lks.grids.iter()).any(|(a, b)| a != b) {
@@ -924,7 +979,7 @@ fn build_setup<'m>(mole: &'m Mole, func: XcFunc, nrad: usize, lsph: usize, scree
     }
     let rho_sig = dft.calc_rho_spin(&d_sig_a, &d_sig_b);
     let rsfun = RsXcs::with_func(func);
-    let (zk_sig, _vr_a, _vr_b, _vs_aa, _vs_bb, _vs_ab) = rsfun.run_spin(&rho_sig.rho_a, &rho_sig.rho_b, &rho_sig.sigma_aa, &rho_sig.sigma_bb, &rho_sig.sigma_ab);
+    let (zk_sig, _vr_a, _vr_b, _vs_aa, _vs_bb, _vs_ab, _vt_a, _vt_b) = rsfun.run_spin(&rho_sig.rho_a, &rho_sig.rho_b, &rho_sig.sigma_aa, &rho_sig.sigma_bb, &rho_sig.sigma_ab, &rho_sig.tau_a, &rho_sig.tau_b);
     let e_xc_sig = ks::uks_xc_eng(&rho_sig, &zk_sig, &dft.weits);
 
     // 6. MOCV π 密度按自旋投影到 π 基；电子数与各原子 π 布居（可能非整数）
@@ -956,7 +1011,7 @@ fn build_setup<'m>(mole: &'m Mole, func: XcFunc, nrad: usize, lsph: usize, scree
         log::warn!("π-KS: MOCV π 密度与局部 π 基投影的最大偏差 = {res:.3e}");
     }
 
-    let exact_x = func.exact_x();
+    let (w_full, w_lr) = func.exchange_weights();
 
     Ok(PiSetup {
         mole,
@@ -966,15 +1021,21 @@ fn build_setup<'m>(mole: &'m Mole, func: XcFunc, nrad: usize, lsph: usize, scree
         smat,
         hmat,
         emat,
+        emat_lr,
         v_j_sig,
         v_k_sig_a,
         v_k_sig_b,
+        v_k_sig_lr_a,
+        v_k_sig_lr_b,
         rho_sig_a: rho_sig.rho_a,
         rho_sig_b: rho_sig.rho_b,
         grad_sig_a: rho_sig.grad_a,
         grad_sig_b: rho_sig.grad_b,
+        tau_sig_a: rho_sig.tau_a,
+        tau_sig_b: rho_sig.tau_b,
         e_xc_sig,
-        exact_x,
+        w_full,
+        w_lr,
         npi_elec_a,
         npi_elec_b,
         atm_of_pi,

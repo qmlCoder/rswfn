@@ -11,7 +11,7 @@ use rswfn_api::rsxcs::XcFunc;
 /// 3. 离域能 `E(π_MO) − E(π_AO) ≤ 0`（离域稳定化）。
 #[test]
 fn test_pi_ks_c2h4() {
-    let mole = Mole::from_file("moles/C2H4.out");
+    let mole = Mole::from_file("../moles/C2H4.out");
     let func = XcFunc::B3LYP;
 
     let parts = energy::Calculator::with_func(&mole, func).pi_mocv_parts().expect("MOCV π 能量分解失败");
@@ -39,7 +39,7 @@ fn test_pi_ks_c2h4() {
 /// 验证开壳层的 MOCV α/β 拆分、σ 背景与两个嵌入 π-SCF 都能正常工作。
 #[test]
 fn test_pi_ks_c6h6_anion_open_shell() {
-    let mole = Mole::from_file("moles/C6H6_N.fch");
+    let mole = Mole::from_file("../moles/C6H6_N.fch");
     assert_eq!(mole.atoms.neles, [22, 21]);
 
     let res = PiKs::with_grid(&mole, 40, 50, XcFunc::B3LYP).run().expect("开壳层 π-KS 计算失败");
@@ -65,7 +65,7 @@ fn test_pi_ks_c6h6_anion_open_shell() {
 /// 3. 开关长度与原子数不一致时报错。
 #[test]
 fn test_pi_ks_selective_c2h4() {
-    let mole = Mole::from_file("moles/C2H4.out");
+    let mole = Mole::from_file("../moles/C2H4.out");
     let func = XcFunc::B3LYP;
     let natm = mole.atoms.len();
     let caler = PiKs::with_grid(&mole, 40, 50, func);
@@ -104,7 +104,7 @@ fn test_pi_ks_selective_c2h4() {
 /// 3. 显式块电子总数与 MOCV π 电子总数不一致时报错。
 #[test]
 fn test_pi_ks_c6h6_ao6_kekule() {
-    let mole = Mole::from_file("moles/C6H6.fch");
+    let mole = Mole::from_file("../moles/C6H6.fch");
     let func = XcFunc::B3LYP;
 
     let ao6 = PiKs::with_grid(&mole, 100, 74, func);

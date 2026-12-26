@@ -8,7 +8,7 @@ use rswfn_api::props::gridprop::{density, dftgrid};
 /// 解析实现见 `rsint::esp`（参考 Multiwfn 的 `eleesp1`），
 /// 这里用独立的数值积分交叉验证，同时验证量纲与符号。
 fn test_esp_ele_vs_grid() {
-    let mole = Mole::from_file("moles/C2H4.out");
+    let mole = Mole::from_file("../moles/C2H4.out");
     let caler = density::Calculator::new(&mole);
 
     // 较密的分子积分格点，保证数值积分的基本精度
@@ -35,7 +35,7 @@ fn test_esp_ele_vs_grid() {
 #[test]
 /// 中性分子远端的静电势应趋于零（不会出现虚假的单极势）
 fn test_esp_neutral_far_field() {
-    let mole = Mole::from_file("moles/C2H4.out");
+    let mole = Mole::from_file("../moles/C2H4.out");
     let caler = density::Calculator::new(&mole);
     // C2H4 无偶极矩，远端以四极矩 1/r³ 衰减
     for r in [20.0, 40.0] {
@@ -48,7 +48,7 @@ fn test_esp_neutral_far_field() {
 #[test]
 /// 原子核及其附近的核势按 Multiwfn 约定取 1e3，而不是发散
 fn test_nuc_esp_on_nucleus() {
-    let mole = Mole::from_file("moles/C2H4.out");
+    let mole = Mole::from_file("../moles/C2H4.out");
     let caler = density::Calculator::new(&mole);
     let xyz = mole.atoms().xyzs()[0];
     assert_eq!(caler.nuc_esp(&xyz), 1e3);

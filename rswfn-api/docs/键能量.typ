@@ -53,7 +53,7 @@ $
   [$H = T + V_("ne")$], [核心哈密顿量（$T$ 动能，$V_("ne")$ 电子–核吸引）],
   [$J[D]_(mu nu) = sum_(lambda sigma) (mu nu | lambda sigma) D_(lambda sigma)$], [库仑矩阵],
   [$K[D]_(mu nu) = sum_(lambda sigma) (mu lambda | nu sigma) D_(lambda sigma)$], [精确交换矩阵],
-  [$a_x$], [泛函精确交换系数（B3LYP 0.2，PBE0 0.25，纯泛函 0）],
+  [$a_x$], [泛函精确交换系数（B3LYP 0.2，PBE0 0.25，M06-2X 0.54，纯泛函 0）],
   [$E_("xc")[rho]$], [DFT 半局域交换关联能（数值格点积分）],
   [$E_("nuc") = (Z_A Z_B) / R_(A B)$], [核–核排斥能（对 $A < B$ 求和）],
 )
@@ -202,7 +202,7 @@ pub struct BondEnergy {
 
 == 7. 约定与注意事项
 
-- *适用范围*：闭壳层、泛函可被 `XcFunc` 识别（内置泛函 + `hf`，以及 libxc 泛函）。输入可以是高斯 log/out/fch/fchk，也可以直接是本程序 `qmcal hf` / `qmcal dft` 导出的 fch（头部带 `#p r{泛函}/{基组}` 作业行），或用 `Calculator::with_func` 对任意 `Mole` 显式指定泛函。与 π 能量分解共用同一套 `prepare`。
+- *适用范围*：闭壳层、泛函可被 `XcFunc` 识别（`hf` 或常用泛函 B3LYP、PBE0、M06-L、M06-2X、wB97XD；wB97XD 的 range-separated 精确交换已支持，不含经验色散项）。输入可以是高斯 log/out/fch/fchk，也可以直接是本程序 `qmcal hf` / `qmcal dft` 导出的 fch（头部带 `#p r{泛函}/{基组}` 作业行），或用 `Calculator::with_func` 对任意 `Mole` 显式指定泛函。与 π 能量分解共用同一套 `prepare`。
 - *XC 不可分离*：$E_("xc")[rho] != E_("xc")[rho_("bond")] + E_("xc")[rho_("rest")]$，本实现把差值归入 $E_("cross")$。$E_("bond")$、$E_("cross")$ *各自的数值依赖此约定*；稳健的是三者之和与 $E_("elec")$。
 - *量纲*：键贡献是"电子能量份额"（大负数），不是键解离能，也不是分子总能量；要与总能量同量级比较，需再按约定分摊核排斥能 $E_("nuc")$。
 - *$D_("rest")$ 可能局部为负*：$D_("rest") = D - D_("bond")$ 一般不是半正定矩阵，在键密度占优的格点 $rho_("rest")$ 可能略小于 0；常规体系（如苯的 C–C 键）不会触发异常。若遇特殊体系需留意。

@@ -34,9 +34,10 @@ end lives in the sibling `rswfn-cli` crate.
   potential, information entropy, Fukui-function grids, and topology search
   for critical points.
 - **Quantum-chemical calculations**: closed-shell Hartree-Fock (RHF) and
-  Kohn-Sham DFT from a geometry plus basis set. The DFT functional is
-  selectable (B3LYP, PBE0, PBE, BLYP, BP86, SVWN5), and the resulting
-  wavefunction is exportable as `.fch`.
+  Kohn-Sham DFT from a geometry plus basis set. The DFT functional is selected
+  from the common set `B3LYP`, `PBE0`, `M06-L`, `M06-2X`, `wB97XD`
+  (`XcFunc::from_name`, case/separator insensitive; raw libxc short names are
+  not exposed), and the resulting wavefunction is exportable as `.fch`.
 - **Integrals** over Gaussian basis sets: overlap, kinetic, nuclear-attraction
   and two-electron repulsion.
 - **Writers** for cube (`.cub`), `.xyz`, `.gjf`, `.fch`, `.mol` / `.dmo` and
@@ -129,9 +130,15 @@ let basis = rsbse::from_file("./basis/def2-SVP.txt", &atoms);
 bundled sets into a writable `basis/` directory next to the executable (files
 there take priority over the built-in data).
 
-Exchange–correlation functionals come from the pure-Rust
-[`rsxcs`](https://crates.io/crates/rsxcs) crate (a Rust port of a subset of
-libxc 7.1.2). See `rswfn_api::rsxcs::XcFunc` for the accepted names.
+Exchange–correlation functionals come from the full libxc 7.1.2 c2rust port of
+[`rsxcs`](https://github.com/qmlCoder/rsxcs) (GitHub dependency; only the features
+needed by the five exposed functionals are enabled, instead of `all`).
+The public API exposes only the common DFT functionals `B3LYP`, `PBE0`,
+`M06-L`, `M06-2X` and `wB97XD` (raw libxc short names are not accepted):
+M06-L / M06-2X are evaluated as exchange + correlation component sums, and
+wB97XD includes range-separated exact exchange via `erf(ω r12)/r12` integrals
+(no empirical D2 dispersion). See `rswfn_api::rsxcs::supported_names()` /
+`func_infos()` and `rswfn qmcal dft list-funcs` for the list.
 
 ## License
 
@@ -153,8 +160,9 @@ ORCA、Molden 等程序的输出文件，进行各类波函数分析，包括：
 （Mulliken / Löwdin / Hirshfeld）、π 电子布居（POCV / MOCV）、福井函数与双描述符、
 自由价、键级（Mayer / Wiberg）及其分解、键/π 能量分解、芳香性、轨道成分分析，
 以及实空间函数（密度、静电势、ELF、RDG 等）的格点计算与导出，并可从坐标与基组
-做闭壳层 Hartree-Fock（RHF）与 Kohn-Sham DFT 计算（B3LYP、PBE0、PBE、BLYP、
-BP86、SVWN5 可选）。
+做闭壳层 Hartree-Fock（RHF）与 Kohn-Sham DFT 计算（泛函来自外部 `rsxcs`，
+只暴露常用泛函 B3LYP、PBE0、M06-L、M06-2X、wB97XD；meta-GGA 需要 `τ`；
+wB97XD 支持 range-separated 精确交换但不含经验色散项）。
 
 命令行 / TUI 前端位于同一工作空间的 `rswfn-cli` crate，本 crate 仅提供库。
 

@@ -17,7 +17,7 @@ fn test_pi_energy_c6h6() {
     // log 中的 E(RB3LYP)（含核排斥），单位 Hartree
     const E_TOTAL_LOG: f64 = -232.247385084;
 
-    let mole = Mole::from_file("moles/C6H6.out");
+    let mole = Mole::from_file("../moles/C6H6.out");
     let caler = energy::Calculator::new(&mole);
 
     let pocv = caler.pi_pocv_parts().expect("POCV π 能量分解失败");
@@ -57,7 +57,7 @@ fn test_pi_energy_c6h6() {
 /// 且 π 贡献为负（电子能量份额）。
 #[test]
 fn test_pi_energy_from_rhf() {
-    let mole = Mole::from_file("moles/C2H4.out");
+    let mole = Mole::from_file("../moles/C2H4.out");
     let res = RHF::new(&mole, Guess::Sad).run();
     assert!(res.converged, "RHF 未收敛");
     let total = res.total_eng();

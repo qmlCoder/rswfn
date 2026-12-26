@@ -29,10 +29,10 @@ $E(A)$ 用 A 核与 $D_A$，$E(A+B)$ 用两个核与 $D_A+D_B$。动能对密度
 
 记 $braket(X,Y)=sum_(mu,nu) X_(mu nu)Y_(mu nu)$，$mu,nu$ 是 AO 下标。$V_A$ 是仅由 A 核产生的电子吸引矩阵，$J(D)$ 和 $K(D)$ 是库仑与交换矩阵。设核电荷数为 $Z_A,Z_B$，核间距 $R$ 用 bohr，$U=Z_A Z_B/R$。展开三项差得
 $ M = U + braket(D_A,V_B)+braket(D_B,V_A) + braket(D_A,J(D_B)) - a_x/2 braket(D_A,K(D_B)). $
-闭壳层自能中交换系数为 $-a_x/4$，两向交叉收缩相等，故此处为 $-a_x/2$。$a_x$ 为精确交换比例：HF 为 1，B3LYP 为 0.20，PBE0 为 0.25，纯 DFT 为 0。换泛函通常也换了母体密度，不能仅按系数缩放。
+闭壳层自能中交换系数为 $-a_x/4$，两向交叉收缩相等，故此处为 $-a_x/2$。全局杂化的 $a_x$ 为精确交换比例：HF 为 1，B3LYP 为 0.20，PBE0 为 0.25，M06-2X 为 0.54，M06-L 为 0。对 range-separated 的 wB97XD，交换矩阵为 $K_x = (alpha+beta)K_("full") - beta K_("erf")(omega)$，实际计算使用该加权矩阵。换泛函通常也换了母体密度，不能仅按系数缩放。
 == 3　与原有命令的区别
 `bondprop energy` 使用原子上两个指标同时受限的对角密度块，计算扣除前后的四项差，核排斥抵消；`bondprop interaction` 使用跨中心平分的密度，核排斥保留。前者的 `--decom` 也不是下页的加法分解。两个接口并存，不要混合比较。
-#note[适用范围：全电子、限制性闭壳层、实系数、s/p/d/f 基函数，HF 或库内置泛函。没有自旋分辨、赝势、长程修正或额外色散项。分量可用于同一计算协议下的比较；换基组或改分摊规则后必须重新评估。]
+#note[适用范围：全电子、限制性闭壳层、实系数、s/p/d/f 基函数，HF 或常用泛函 B3LYP、PBE0、M06-L、M06-2X、wB97XD（wB97XD 的 range-separated 精确交换已支持，但能量不含经验色散项）。没有自旋分辨、赝势或额外色散项。分量可用于同一计算协议下的比较；换基组或改分摊规则后必须重新评估。]
 #pagebreak()
 = 如何把原子对分成 σ、π、δ、φ
 == 1　单指标投影，不能丢掉迹空间
@@ -55,13 +55,13 @@ $ E_g=1/2 sum_h (W_(g h)+W_(h g)), quad sum_g E_g=M. $
 下面从工作空间根目录运行。`C2H4.out` 的两个碳是 1 和 4，不是 1 和 2。CLI 原子编号从 1 开始，Rust 下标从 0 开始。泛函默认从文件头读取；`--func` 只指定分析所用的泛函，不会重新求解波函数。
 ```sh
 cargo build --release --locked
-target/release/rswfn bondprop interaction 1 4 rswfn-api/moles/C2H4.out
+target/release/rswfn bondprop interaction 1 4 moles/C2H4.out
 target/release/rswfn --json bondprop interaction 1 4 \
-    rswfn-api/moles/C2H4.out --func b3lyp --decom
+    moles/C2H4.out --func b3lyp --decom
 ```
 ```rust
 use rswfn_api::{base::Mole, props::bondprop::energy::Calculator};
-let m = Mole::from_file("rswfn-api/moles/C2H4.out");
+let m = Mole::from_file("moles/C2H4.out");
 let calc = Calculator::new(&m);
 let e = calc.bond_interaction_energy(0, 3).unwrap();
 let p = calc.bond_interaction_energy_decom(0, 3).unwrap();

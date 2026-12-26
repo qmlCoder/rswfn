@@ -39,10 +39,13 @@ struct EnergyEval<'m> {
     hmat: Array2<f64>,
     /// 双电子积分引擎（J、K 对密度线性）
     engine: Engine<'m>,
+    /// range-separated（erf）交换积分引擎（仅 RSH 泛函为 `Some`）
+    engine_lr: Option<Engine<'m>>,
     /// 交换相关能求值所需的 DFT 格点与泛函（HF 为 `None`）
     xc: Option<(ks::DFT<'m>, RsXcs)>,
-    /// 泛函的精确交换系数 a_x
-    ax: f64,
+    /// 精确交换权重：`K_ex = w_full * K_full + w_lr * K_erf(ω)`
+    w_full: f64,
+    w_lr: f64,
     /// 完整密度对应的电子能量 E(ρ)，多个分解项共用
     e_rho: f64,
 }
@@ -61,6 +64,8 @@ impl<'m> EnergyEval<'m> {
 
         // 双电子积分引擎
         let engine = Engine::new(mole, ks::SCREEN, ks::MAX_MEM);
+        let engine_lr = func.range_separation_omega().map(|omega| Engine::new_with_omega(mole, ks::SCREEN, ks::MAX_MEM, omega));
+        let (w_full, w_lr) = func.exchange_weights();
 
         // 交换相关能（HF 没有 XC 项，跳过格点）
         let xc = if func.is_hf() {
@@ -74,8 +79,10 @@ impl<'m> EnergyEval<'m> {
             ato_atms,
             hmat,
             engine,
+            engine_lr,
             xc,
-            ax: func.exact_x(),
+            w_full,
+            w_lr,
             e_rho: 0.0,
         };
         let e_rho = eval.energy(&eval.dmat);
@@ -105,17 +112,24 @@ impl<'m> EnergyEval<'m> {
         match &self.xc {
             Some((dft, rsfun)) => {
                 let rho = dft.calc_rho(d);
-                let (zk, _vrho, _vsigma) = rsfun.run(&rho.rho, &rho.sigma);
+                let (zk, _vrho, _vsigma, _vtau) = rsfun.run(&rho.rho, &rho.sigma, &rho.tau);
                 ks::rks_xc_eng(&rho, &zk, &dft.weits)
             }
             None => 0.0,
         }
     }
 
-    /// KS 电子能量泛函 E[D] = Tr(DH) + ½Tr(DJ) − ¼aₓTr(DK) + E_xc[ρ_D]
+    /// KS 电子能量泛函 E[D] = Tr(DH) + ½Tr(DJ) − ¼Tr(DK_ex) + E_xc[ρ_D]
     fn energy(&self, d: &Array2<f64>) -> f64 {
         let (jmat, kmat) = self.engine.jk(d);
-        (d * &self.hmat).sum() + 0.5 * (d * &jmat).sum() - self.ax * 0.25 * (d * &kmat).sum() + self.xc_eng(d)
+        let kex = match &self.engine_lr {
+            Some(e) => {
+                let (_, klr) = e.jk(d);
+                &kmat * self.w_full + &klr * self.w_lr
+            }
+            None => &kmat * self.w_full,
+        };
+        ks::rks_ele_eng_kex(d, &self.hmat, &jmat, &kex, self.xc_eng(d))
     }
 
     /// 给定 A、B 两个原子的密度块，按

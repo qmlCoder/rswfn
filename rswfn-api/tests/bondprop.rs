@@ -7,7 +7,7 @@ use utils::allclose;
 #[test]
 /// 测试含金属环的log文件计算的mayer键级是否正确
 fn test1() {
-    let path = "moles/dui-Nb.log_scan_14.log";
+    let path = "../moles/dui-Nb.log_scan_14.log";
     let mole = Mole::from_file(&path);
     let caler = bondprop::order::Calculator::new(&mole);
     let omat = caler.mayer();
@@ -36,7 +36,7 @@ fn test1() {
 /// 只对指定的两个原子做 σ/π/δ/φ 投影，其余原子的系数保持原值。
 #[test]
 fn test_decom() {
-    let mole = Mole::from_file("moles/C2H4.out");
+    let mole = Mole::from_file("../moles/C2H4.out");
     let caler = bondprop::order::Calculator::new(&mole);
     let vals = caler.decom(0, 1, "mayer");
 

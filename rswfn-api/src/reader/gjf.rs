@@ -201,9 +201,9 @@ fn has_alpha(s: &str) -> bool {
     s.chars().any(|c| c.is_ascii_alphabetic())
 }
 
-/// 是否像一个泛函名（字母数字与连字符，且含字母）
+/// 是否像一个泛函名（字母数字、连字符与下划线，且含字母）
 fn is_name_like(s: &str) -> bool {
-    has_alpha(s) && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    has_alpha(s) && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
 /// 是否像一个基组名（允许括号、逗号、加减号、星号等）

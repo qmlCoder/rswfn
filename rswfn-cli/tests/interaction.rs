@@ -2,7 +2,7 @@ use std::process::Command;
 
 #[test]
 fn interaction_reports_total_and_optional_channels() {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../rswfn-api/moles/C2H4.out");
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../moles/C2H4.out");
     let run = |extra: &[&str]| Command::new(env!("CARGO_BIN_EXE_rswfn")).args(["--json", "bondprop", "interaction", "1", "4", path]).args(extra).output().unwrap();
     let report = |args: &[&str]| {
         let out = run(args);

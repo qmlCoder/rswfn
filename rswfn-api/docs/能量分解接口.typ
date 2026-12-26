@@ -76,11 +76,10 @@
   inset: 5pt,
   stroke: 0.5pt + luma(170),
   [*成员*], [*值*], [*说明*],
-  [`parts()`], [`[]`], [没有任何 DFT 分量，$E_("xc") equiv 0$],
   [`exact_x()`], [`1.0`], [全部交换都是精确交换],
   [`is_hybrid()`], [`false`], [「杂化」仅指含精确交换的 DFT 泛函],
   [`from_name`], [`hf` / `rhf` / `uhf`], [高斯作业行里的 `RHF`、`UHF` 也能识别],
-  [`ALL` / `supported_names()`], [不含 HF], [`dft -f hf` 会被直接拒绝并提示用 `qmcal hf`],
+  [`supported()` / `supported_names()`], [不含 HF], [`dft -f hf` 会被直接拒绝并提示用 `qmcal hf`],
 )
 
 于是闭壳层电子能量
@@ -146,7 +145,7 @@ rswfn moleprop pi-energy c2h4.fch
 rswfn bondprop energy 1 2 c2h4.fch --func hf
 ```
 
-`--func` 接受内置短名、`hf`/`rhf`/`uhf` 以及启用的外部 libxc 名。TUI 的「键能量分解」「π 电子能量」表单各增加一项「泛函（留空从文件读取，可填 hf）」。
+`--func` 接受常用 DFT 泛函名（B3LYP、PBE0、M06-L、M06-2X、wB97XD，不区分大小写与连字符/下划线；wB97XD 的 range-separated 精确交换已支持，不含经验色散项）以及 `hf`/`rhf`/`uhf`。TUI 的「键能量分解」「π 电子能量」表单各增加一项「泛函（留空从文件读取，可填 hf）」。
 
 == 4. 正确性
 

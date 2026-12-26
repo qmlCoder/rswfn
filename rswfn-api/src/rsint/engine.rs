@@ -25,7 +25,7 @@ use std::os::raw::{c_double, c_int};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ::rsint::src::cint2e::{CINTOpt, cint2e_cart, cint2e_cart_optimizer, cint2e_sph, cint2e_sph_optimizer};
+use ::rsint::src::cint2e::{CINTOpt, PTR_RANGE_OMEGA, cint2e_cart, cint2e_cart_optimizer, cint2e_sph, cint2e_sph_optimizer};
 use ::rsint::src::optimizer::CINTdel_optimizer;
 use ndarray::Array2;
 use rayon::prelude::*;
@@ -175,11 +175,20 @@ impl<'m> Engine<'m> {
     /// - `screen`: Schwarz 筛选阈值（|(ij|kl)| 的上界小于它时丢弃该块）
     /// - `max_mem`: 积分块允许占用的最大字节数；超过则退化为直接 SCF
     pub fn new(mole: &'m Mole, screen: f64, max_mem: usize) -> Self {
-        Self::new_impl(mole, screen, max_mem, false)
+        Self::new_impl(mole, screen, max_mem, false, 0.0)
+    }
+
+    /// 创建使用 range-separated（erf）双电子积分的引擎
+    ///
+    /// `omega > 0` 时 libcint 计算 `erf(omega * r12) / r12` 的长程积分（仅用于
+    /// range-separated 杂化泛函的精确交换）。`omega == 0` 与 [`Engine::new`] 相同。
+    /// 注意返回的 J 也使用该衰减算符，调用方应只取 K（J 仍需用完整库伦引擎）。
+    pub fn new_with_omega(mole: &'m Mole, screen: f64, max_mem: usize, omega: f64) -> Self {
+        Self::new_impl(mole, screen, max_mem, false, omega)
     }
 
     /// `force_cart` 仅用于测试：强制用笛卡尔后端，以验证 sph 壳层的逐轴投影。
-    fn new_impl(mole: &'m Mole, screen: f64, max_mem: usize, force_cart: bool) -> Self {
+    fn new_impl(mole: &'m Mole, screen: f64, max_mem: usize, force_cart: bool, omega: f64) -> Self {
         let t0 = Instant::now();
         let raw = super::rsint::Rsint::new(mole);
         let shls = &mole.basis().shls;
@@ -280,7 +289,9 @@ impl<'m> Engine<'m> {
         let nbas = raw.bas.len() / 8;
         let atm = Arc::new(raw.atm.iter().map(|&v| v as c_int).collect::<Vec<_>>());
         let bas = Arc::new(raw.bas.iter().map(|&v| v as c_int).collect::<Vec<_>>());
-        let env = Arc::new(raw.env.clone());
+        let mut env_vec = raw.env.clone();
+        env_vec[PTR_RANGE_OMEGA as usize] = omega;
+        let env = Arc::new(env_vec);
 
         let mut opt: *mut CINTOpt = std::ptr::null_mut();
         unsafe {
@@ -1221,7 +1232,7 @@ mod tests {
     /// 强制走“笛卡尔后端 + sph 壳层逐轴投影”的路径，应与直接球谐后端完全一致。
     #[test]
     fn cart_projection_matches_sph() {
-        let mole0 = Mole::from_file("moles/C2H4.out");
+        let mole0 = Mole::from_file("../moles/C2H4.out");
         // 把 l>=2 壳层标记为球谐，确保有 sph 的 d 壳层需要投影
         let mut sph_shls = mole0.basis().shls.shls.clone();
         for shl in sph_shls.iter_mut() {
@@ -1234,7 +1245,7 @@ mod tests {
 
         let mem = 8 * 1024 * 1024 * 1024;
         let e_sph = Engine::new(&mole, 0.0, mem);
-        let e_cart = Engine::new_impl(&mole, 0.0, mem, true);
+        let e_cart = Engine::new_impl(&mole, 0.0, mem, true, 0.0);
         assert!(e_cart.cart_backend, "测试应强制笛卡尔后端");
         assert!(e_cart.any_tf, "测试基组应有需要投影的 sph 高角动量壳层");
 
@@ -1244,7 +1255,7 @@ mod tests {
         let (j1, k1) = e_sph.jk(&d);
         let (j2, k2) = e_cart.jk(&d);
         // 直接 SCF 路径（不缓存积分）也要一致
-        let e_cart_direct = Engine::new_impl(&mole, 0.0, 0, true);
+        let e_cart_direct = Engine::new_impl(&mole, 0.0, 0, true, 0.0);
         assert!(e_cart_direct.is_direct(), "max_mem=0 应退化为直接模式");
         let (j3, k3) = e_cart_direct.jk(&d);
 
@@ -1265,7 +1276,7 @@ mod tests {
     /// 真正的 sph+car 混合基组：缓存路径与直接路径结果应一致且有限。
     #[test]
     fn mixed_form_store_matches_direct() {
-        let mole0 = Mole::from_file("moles/C2H4.out");
+        let mole0 = Mole::from_file("../moles/C2H4.out");
         // 6D 基组：把一个 C 的 d 壳层改成 sph，形成 sph+car 混合
         let mut basis = mole0.basis().clone();
         let mut shls = basis.shls.shls.clone();

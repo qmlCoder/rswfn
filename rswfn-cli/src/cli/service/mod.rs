@@ -6,8 +6,8 @@
 
 use std::path::{Path, absolute};
 
-use rswfn_api::base::Mole;
 use crate::cli::report::{Field, Report};
+use rswfn_api::base::Mole;
 use rswfn_api::reader::{FchReader, GjfReader, LogReader, MfnReader};
 use rswfn_api::rsxcs::{XcFunc, supported_names};
 
@@ -28,7 +28,7 @@ pub type ServiceResult<T> = Result<T, String>;
 pub fn parse_func(func: Option<&str>) -> ServiceResult<Option<XcFunc>> {
     match func {
         None => Ok(None),
-        Some(name) => XcFunc::from_name(name).map(Some).ok_or_else(|| format!("无法识别的泛函: {name}（可用: hf、{}）", supported_names().join("、"))),
+        Some(name) => XcFunc::from_name(name).map(Some).ok_or_else(|| format!("无法识别的泛函: {name}（可用: {}、hf）", supported_names().join("、"))),
     }
 }
 

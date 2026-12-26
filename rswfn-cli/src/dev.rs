@@ -39,7 +39,7 @@ pub fn test_reader() {
 }
 
 pub fn test_charge() {
-    let path = String::from(r"E:\code\rswfn\rswfn-api\moles\C6H6.fch");
+    let path = String::from(r"E:\code\rswfn\moles\C6H6.fch");
     let mole = Mole::from_file(&path);
     let caler = atomprop::charge::Calculator::new(&mole);
     let res = caler.hirshfeld();
@@ -47,7 +47,7 @@ pub fn test_charge() {
 }
 
 pub fn test_topology() {
-    let path = String::from(r"E:\code\rswfn\rswfn-api\moles\C6H6.fch");
+    let path = String::from(r"E:\code\rswfn\moles\C6H6.fch");
     let mole = Mole::from_file(&path);
     let caler = gridprop::topolog::Calculator::new(&mole);
     let res = caler.analysis("mol_rho_dm");

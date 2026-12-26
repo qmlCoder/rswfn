@@ -89,7 +89,7 @@ pub fn pi_energy(mole: &Mole, method: &str, func: Option<&str>) -> ServiceResult
         ("σ 自能量", "E_σ", e.e_sigma),
         ("π-σ 交叉项", "E_πσ", e.e_cross),
         ("  · 库仑", "Tr(D_π J_σ)", e.e_cross_coul),
-        ("  · 精确交换", "-a_x/2 Tr(D_π K_σ)", e.e_cross_exch),
+        ("  · 精确交换", "-½ Tr(D_π K_ex,σ)", e.e_cross_exch),
         ("  · XC 残差", "ΔE_xc", e.e_cross_xc),
         ("完整电子能量", "E_elec", e.e_elec),
         ("核排斥能", "E_nuc", e.e_nuc),

@@ -43,8 +43,8 @@ fn hf_matches_three_frozen_subsets() {
     close(p.components()[0], expected);
     assert_eq!(p.components()[1..], [0.; 3]);
     close(p.closure_error(), 0.);
-    // 同一 D 下只改 a_x。纯泛函的 M 不含任何精确交换。
-    for (func, ax) in [(XcFunc::PBE, 0.), (XcFunc::B3LYP, 0.2), (XcFunc::PBE0, 0.25)] {
+    // 同一 D 下只改 a_x。M06-L 为纯泛函（无精确交换），B3LYP/PBE0 为全局杂化。
+    for (func, ax) in [(XcFunc::from_name("M06-L").unwrap(), 0.), (XcFunc::B3LYP, 0.2), (XcFunc::PBE0, 0.25)] {
         let e = Calculator::with_func(&m, func).bond_interaction_energy(0, 1).unwrap();
         close(e.electrostatic(), p.energy.electrostatic());
         close(e.exchange, ax * p.energy.exchange);
@@ -53,7 +53,7 @@ fn hf_matches_three_frozen_subsets() {
 
 #[test]
 fn ethylene_6d_includes_mixed_terms_and_reverses() {
-    let m = Mole::from_file("moles/C2H4.out");
+    let m = Mole::from_file("../moles/C2H4.out");
     let calc = Calculator::new(&m);
     // 此文件的碳原子为 1 和 4。参考值来自壳内重叠度量投影，单位 Ha。
     let p = calc.bond_interaction_energy_decom(0, 3).unwrap();

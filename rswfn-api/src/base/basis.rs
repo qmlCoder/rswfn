@@ -670,7 +670,7 @@ mod tests {
 
     #[test]
     fn from_name_sets_l2_form() {
-        let mole = Mole::from_file("moles/C2H4.out");
+        let mole = Mole::from_file("../moles/C2H4.out");
         let atoms = &mole.atoms;
 
         let sph = Basis::from_name("6-31G(d)", atoms, "sph").expect("加载 6-31G(d) 失败");

@@ -24,7 +24,7 @@ pub struct PiEnergy {
     pub e_cross: f64,
     /// 交叉项中的库仑部分 `Tr(D_π J_σ)`（π-σ 静电排斥，通常为正）
     pub e_cross_coul: f64,
-    /// 交叉项中的精确交换部分 `−aₓ/2·Tr(D_π K_σ)`（通常为负）
+    /// 交叉项中的精确交换部分（通常为负）
     pub e_cross_exch: f64,
     /// 交叉项中的 XC 残差 `E_xc[ρ]−E_xc[ρ_π]−E_xc[ρ_σ]`（通常为小负）
     pub e_cross_xc: f64,
@@ -114,7 +114,7 @@ pub(crate) fn xc_engs(mole: &Mole, func: XcFunc, dmats: [&Array2<f64>; 3]) -> [f
     let mut out = [0.0; 3];
     for (i, dmat) in dmats.iter().enumerate() {
         let rho = dft.calc_rho(dmat);
-        let (zk, _vrho, _vsigma) = rsfun.run(&rho.rho, &rho.sigma);
+        let (zk, _vrho, _vsigma, _vtau) = rsfun.run(&rho.rho, &rho.sigma, &rho.tau);
         out[i] = ks::rks_xc_eng(&rho, &zk, &dft.weits);
     }
     out
@@ -179,12 +179,30 @@ impl<'m> Calculator<'m> {
 
         // J、K 对 D 线性：分别对 D_π、D_σ 求，再相加得总。
         // 双电子部分走壳层块引擎（Schwarz 筛选 + 并行）。
-        let (j_pi, k_pi, j_sig, k_sig) = {
+        let (w_full, w_lr) = func.exchange_weights();
+        let (j_pi, k_pi_full, j_sig, k_sig_full, k_pi_lr, k_sig_lr) = {
             let engine = crate::rsint::Engine::new(mole, 1.0e-11, 8 * 1024 * 1024 * 1024);
             let (j_pi, k_pi) = engine.jk(&dmat_pi);
             let (j_sig, k_sig) = engine.jk(&dmat_sig);
-            (j_pi, k_pi, j_sig, k_sig)
+            let (k_pi_lr, k_sig_lr) = match func.range_separation_omega() {
+                Some(omega) => {
+                    let e = crate::rsint::Engine::new_with_omega(mole, 1.0e-11, 8 * 1024 * 1024 * 1024, omega);
+                    let (_, kpl) = e.jk(&dmat_pi);
+                    let (_, ksl) = e.jk(&dmat_sig);
+                    (Some(kpl), Some(ksl))
+                }
+                None => (None, None),
+            };
+            (j_pi, k_pi, j_sig, k_sig, k_pi_lr, k_sig_lr)
         };
+        let combine = |full: &Array2<f64>, lr: &Option<Array2<f64>>| -> Array2<f64> {
+            match lr {
+                Some(kl) => full * w_full + kl * w_lr,
+                None => full * w_full,
+            }
+        };
+        let k_pi = combine(&k_pi_full, &k_pi_lr);
+        let k_sig = combine(&k_sig_full, &k_sig_lr);
         let j_tot = &j_pi + &j_sig;
         let k_tot = &k_pi + &k_sig;
 
@@ -192,16 +210,15 @@ impl<'m> Calculator<'m> {
         let [xc_pi, xc_sig, xc_tot] = xc_engs(mole, func, [&dmat_pi, &dmat_sig, &dmat]);
         let e_nuc = mole.atoms().nuc_eng();
 
-        let ax = func.exact_x();
         let tr = |a: &Array2<f64>, b: &Array2<f64>| (a * b).sum();
 
-        let e_pi = tr(&dmat_pi, &hmat) + 0.5 * tr(&dmat_pi, &j_pi) - ax * 0.25 * tr(&dmat_pi, &k_pi) + xc_pi;
-        let e_sigma = tr(&dmat_sig, &hmat) + 0.5 * tr(&dmat_sig, &j_sig) - ax * 0.25 * tr(&dmat_sig, &k_sig) + xc_sig;
+        let e_pi = tr(&dmat_pi, &hmat) + 0.5 * tr(&dmat_pi, &j_pi) - 0.25 * tr(&dmat_pi, &k_pi) + xc_pi;
+        let e_sigma = tr(&dmat_sig, &hmat) + 0.5 * tr(&dmat_sig, &j_sig) - 0.25 * tr(&dmat_sig, &k_sig) + xc_sig;
         let e_cross_coul = tr(&dmat_pi, &j_sig);
-        let e_cross_exch = -ax * 0.5 * tr(&dmat_pi, &k_sig);
+        let e_cross_exch = -0.5 * tr(&dmat_pi, &k_sig);
         let e_cross_xc = xc_tot - xc_pi - xc_sig;
         let e_cross = e_cross_coul + e_cross_exch + e_cross_xc;
-        let e_elec = tr(&dmat, &hmat) + 0.5 * tr(&dmat, &j_tot) - ax * 0.25 * tr(&dmat, &k_tot) + xc_tot;
+        let e_elec = tr(&dmat, &hmat) + 0.5 * tr(&dmat, &j_tot) - 0.25 * tr(&dmat, &k_tot) + xc_tot;
 
         Ok(PiEnergy {
             e_pi,

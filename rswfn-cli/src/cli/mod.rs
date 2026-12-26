@@ -254,7 +254,7 @@ enum BondpropCmds {
         /// 输出 σ/π/δ/φ 的可加分解、混合矩阵和闭合误差
         #[arg(long)]
         decom: bool,
-        /// 内置泛函名或 hf；缺省时从文件头读取
+        /// 泛函名（B3LYP、PBE0、M06-L、M06-2X、wB97XD 或 hf）；缺省时从文件头读取
         #[arg(short = 'f', long)]
         func: Option<String>,
         /// 高斯 log/out/fch/fchk 文件路径
@@ -419,7 +419,7 @@ enum QmcalCmds {
         #[arg(long = "guess", default_value = "sad", value_parser = ["sad", "hcore"])]
         guess: String,
     },
-    /// 密度泛函计算（默认 B3LYP，局部相关用 VWN3，与 Gaussian 一致）
+    /// 密度泛函计算（默认 b3lyp，全部由外部 rsxcs 求值）
     ///
     /// 闭壳层体系用 RKS，开壳层体系（α ≠ β 电子数）自动切换到 UKS。
     Dft {
@@ -432,9 +432,8 @@ enum QmcalCmds {
         /// 基组名或基组文件路径（如 6-31G(d,p)，或 basis/xxx.txt；用 `rswfn qmcal list-basis` 查看可用基组），指定后忽略文件中的基组
         #[arg(short = 'b', long = "basis")]
         basis: Option<String>,
-        /// 交换相关泛函：内置名（b3lyp/pbe0/pbe/blyp/bp86/svwn5，lda 为 svwn5 别名）
-        /// 或外部 rsxcs 支持的 libxc 短名（如 gga_x_pw91）
-        /// （用 `list-funcs` 子命令可列出全部可选名）
+        /// 交换相关泛函：B3LYP、PBE0、M06-L、M06-2X、wB97XD（不区分大小写与连字符/下划线；
+        /// 用 `list-funcs` 子命令可列出完整说明）
         #[arg(short = 'f', long = "func", default_value = "b3lyp")]
         func: String,
         /// 输出 .fch 波函数文件路径（可选）
@@ -476,7 +475,8 @@ enum QmcalCmds {
         /// 基组名或基组文件路径（如 6-31G(d,p)，或 basis/xxx.txt；用 `rswfn qmcal list-basis` 查看可用基组），指定后忽略文件中的基组
         #[arg(short = 'b', long = "basis")]
         basis: Option<String>,
-        /// 交换相关泛函：内置名（b3lyp/pbe0/pbe/blyp/bp86/svwn5，lda 为 svwn5 别名）
+        /// 交换相关泛函：B3LYP、PBE0、M06-L、M06-2X、wB97XD（不区分大小写）
+        /// 或常用别名 pbeh / pbe1pbe
         #[arg(short = 'f', long = "func", default_value = "b3lyp")]
         func: String,
         /// π 电子数（缺省时按参与共轭的 p 轨道数量估计）
@@ -513,7 +513,7 @@ enum QmcalCmds {
     PiKs {
         /// 波函数文件路径（需含基组与轨道系数）
         filepath: PathBuf,
-        /// 交换相关泛函（如 b3lyp、pbe0、hf）；缺省时从文件头读取
+        /// 交换相关泛函（B3LYP、PBE0、M06-L、M06-2X、wB97XD 或 hf）；缺省时从文件头读取
         #[arg(short = 'f', long = "func")]
         func: Option<String>,
         /// 允许与其他原子发生 π 相互作用的原子列表（1 基，如 "1-6" 或 "1,3,5"）；
@@ -810,9 +810,7 @@ fn run_bondprop(cmd: &BondpropCmds) -> Result<Report, String> {
             OrderCmds::Decom { atm1, atm2, filepath } => bondprop::decom(&service::load_mole(filepath)?, *atm1, *atm2),
         },
         BondpropCmds::Energy { atm1, atm2, decom, func, filepath } => bondprop::bond_energy(&service::load_mole(filepath)?, *atm1, *atm2, *decom, func.as_deref()),
-        BondpropCmds::Interaction { atm1, atm2, decom, func, filepath } => {
-            bondprop::interaction(&service::load_mole(filepath)?, *atm1, *atm2, *decom, func.as_deref())
-        }
+        BondpropCmds::Interaction { atm1, atm2, decom, func, filepath } => bondprop::interaction(&service::load_mole(filepath)?, *atm1, *atm2, *decom, func.as_deref()),
     }
 }
 
