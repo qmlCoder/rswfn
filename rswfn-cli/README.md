@@ -140,6 +140,9 @@ rswfn --json bondprop interaction 1 4 C2H4.out --func b3lyp --decom
 # Open shells: UHF/UKS (including unrestricted singlets) or high-spin shared
 # orbitals. No spin flag: occupations determine the same-spin exchange terms.
 rswfn bondprop interaction 1 2 C6H6_N.fch --decom
+# Becke weighted occupied-space projection (closed-shell; 110×1454 grid).
+# --decom adds a composite local-AO σ/π/δ/φ decomposition; φ=0 without f shells.
+rswfn bondprop interaction 1 4 C2H4.out --method becke --func b3lyp --decom
 
 # Aromaticity (PISD): π bond order standard deviation, POCV (default) or MOCV
 rswfn moleprop aromacity C6H6.fch

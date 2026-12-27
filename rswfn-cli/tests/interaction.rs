@@ -37,3 +37,32 @@ fn radical_anion_uses_ub3lyp_from_fch() {
     assert!((value(0, 4, 1) + 0.100811295594).abs() < 1e-9);
     assert!((value(1, 1, 5) + 0.116918379854).abs() < 1e-9);
 }
+
+#[test]
+fn becke_interaction_reports_channels_and_rejects_open_shell() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../moles/C2H4.out");
+    let out = Command::new(env!("CARGO_BIN_EXE_rswfn"))
+        .args(["--json", "bondprop", "interaction", "1", "4", path, "--func", "b3lyp", "--method", "becke", "--decom"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let tables = doc["tables"].as_array().unwrap();
+    assert_eq!(tables.len(), 3);
+    let value = |table: usize, row: usize, col: usize| tables[table]["rows"][row][col].as_str().unwrap().parse::<f64>().unwrap();
+    // Becke 110×1454 未裁剪网格的 C2H4 回归，单位 Hartree。
+    assert!((value(0, 5, 1) + 2.488398214357).abs() < 2e-7);
+    assert!((value(1, 0, 5) + 1.558424055484).abs() < 2e-7);
+    assert!((value(1, 1, 5) + 0.929160966298).abs() < 2e-7);
+    assert!((value(1, 2, 5) + 0.000813192575).abs() < 2e-7);
+    assert!(value(1, 3, 5).abs() < 1e-12);
+    assert!(doc["notes"].as_array().unwrap().iter().any(|n| n.as_str().unwrap().contains("Becke")));
+    // 开壳层波函数应返回非零退出码，不静默改用 Mulliken。
+    let radical = concat!(env!("CARGO_MANIFEST_DIR"), "/../moles/C6H6_N.fch");
+    let bad = Command::new(env!("CARGO_BIN_EXE_rswfn"))
+        .args(["bondprop", "interaction", "1", "2", radical, "--method", "becke"])
+        .output()
+        .unwrap();
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("闭壳层"));
+}

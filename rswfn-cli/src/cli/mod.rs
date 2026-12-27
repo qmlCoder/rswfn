@@ -242,11 +242,11 @@ enum BondpropCmds {
     /// 键级分析（Mayer / Wiberg / 轨道键级 / π 键级 / 键级分解）
     #[command(subcommand)]
     Order(OrderCmds),
-    /// 键相互作用能（Mulliken 冻结原子对，非解离能）
+    /// 键相互作用能（冻结原子对，非解离能）
     ///
-    /// 支持闭壳层、UHF/UKS 及高自旋共用轨道，全电子 s/p/d/f。
-    /// 静电使用总密度，精确交换只计同自旋。
-    /// 与 energy 子命令的密度扣除四项差不同。
+    /// Mulliken 支持闭壳层、UHF/UKS 及高自旋共用轨道；Becke 加权占据空间
+    /// 投影当前仅支持闭壳层双占据轨道。两者均为全电子 s/p/d/f，静电使用
+    /// 总密度，精确交换只计同自旋。与 energy 子命令的密度扣除四项差不同。
     Interaction {
         /// 原子 A 序号（从 1 开始）
         atm1: usize,
@@ -258,6 +258,9 @@ enum BondpropCmds {
         /// 泛函名（B3LYP、PBE0、M06-L、M06-2X、wB97XD 或 hf）；缺省时从文件头读取
         #[arg(short = 'f', long)]
         func: Option<String>,
+        /// 原子分区方法: mulliken | becke（Becke 当前仅支持闭壳层）
+        #[arg(long, default_value = "mulliken", value_parser = ["mulliken", "becke"])]
+        method: String,
         /// 高斯 log/out/fch/fchk 文件路径
         filepath: PathBuf,
     },
@@ -811,7 +814,14 @@ fn run_bondprop(cmd: &BondpropCmds) -> Result<Report, String> {
             OrderCmds::Decom { atm1, atm2, filepath } => bondprop::decom(&service::load_mole(filepath)?, *atm1, *atm2),
         },
         BondpropCmds::Energy { atm1, atm2, decom, func, filepath } => bondprop::bond_energy(&service::load_mole(filepath)?, *atm1, *atm2, *decom, func.as_deref()),
-        BondpropCmds::Interaction { atm1, atm2, decom, func, filepath } => bondprop::interaction(&service::load_mole(filepath)?, *atm1, *atm2, *decom, func.as_deref()),
+        BondpropCmds::Interaction {
+            atm1,
+            atm2,
+            decom,
+            func,
+            method,
+            filepath,
+        } => bondprop::interaction(&service::load_mole(filepath)?, *atm1, *atm2, *decom, func.as_deref(), method),
     }
 }
 

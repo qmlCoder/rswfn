@@ -1,10 +1,10 @@
-#set document(title: "Mulliken 键相互作用能与局部角向分解", author: "rswfn")
+#set document(title: "Mulliken / Becke 键相互作用能与局部角向分解", author: "rswfn")
 #let braket(x,y) = $⟨#x, #y⟩$
 #let ink = rgb("#193b51")
 #let accent = rgb("#006f67")
 #let sans = ("Noto Sans", "Noto Sans CJK SC")
 #set page(paper: "a4", margin: (x: 18mm, y: 19mm),
-  header: text(font:sans,size:9pt,fill:accent)[rswfn-api　/　bondprop #h(1fr) Mulliken　·　MOCV],
+  header: text(font:sans,size:9pt,fill:accent)[rswfn-api　/　bondprop #h(1fr) Mulliken / Becke　·　MOCV],
   footer: text(font:sans,size:8.6pt,fill:ink)[props::bondprop::energy::Calculator #h(1fr) #context counter(page).display("1 / 1", both:true)])
 #set text(font:("Noto Serif","Noto Serif CJK SC"),size:12pt,lang:"zh",fill:ink)
 #set par(leading:.9em,spacing:1.14em,justify:true)
@@ -103,3 +103,46 @@ cargo test --release --locked -p rswfn-api --lib complete_projectors
 ```
 小模型用三个独立子集能量检验总量，用同一人工 φ 态的 7F 与 10F 表示检验非零通道。另测横轴旋转、乙烯的混合项、端点互换与 CLI。测试保证实现符合定义，不能替代真实体系的基组与方法敏感性检验。
 #note[建议固定基组和几何协议，沿构象扫描同时报告 $M$、各 $E_g$、混合格、精确交换与整分子能量。局部变化可能彼此抵消；整分子势垒或解离能必须另算。]
+
+
+#pagebreak()
+= Becke 加权占据空间投影与 σ/π/δ/φ 复合分解
+== 1　从占据轨道的 Becke 格点 Gram 矩阵出发
+Mulliken 按键中心选择 AO 指标，把跨中心项平分。Becke 投影改为按实空间权重归属：设双占据轨道系数矩阵为 $C$（raw AO × 已占据轨道），$chi$ 为 AO 行向量。对每个原子 A 在未裁剪 Becke 格点上令 $w_A(bold(r))$ 为归一化 Becke 权重，并定义
+$ G_A = sum_(p in "grid" A) w_A(bold(r)_p) [chi(bold(r)_p) C]^T [chi(bold(r)_p) C] . $
+$G=sum_A G_A$ 为总占据 Gram 矩阵。先按 $F = C G^(-1/2)$ 归一化，再把每个原子的 Gram 映射回 AO 密度矩阵：
+$ F G_A F^T = 1/2 D_A^"P", quad D_A^"P" = F G_A F^T + (F G_A F^T)^T, quad sum_A D_A^"P" = D . $
+因 $G$ 由有限格点近似，$G^(-1/2)$ 用实对称本征分解构造并检查正定性。该投影由占据轨道生成，$D_A^"P"$ 半正定且覆盖全部 AO 空间，不依赖原子 AO 块的非对角归属；但仍是冻结母体的记账，不做片段 SCF。默认网格与实验 8 主网格一致：110 个未裁剪径向点 × 1454 个 Lebedev 球面点。当前 API 仅支持闭壳层双占据轨道。
+
+== 2　总量与能量分项
+五项交叉能量沿用 Mulliken 的冻结三项差：
+$ M = U + <D_A^"P",V_B> + <D_B^"P",V_A> + <D_A^"P",J(D_B^"P)> - 1/2 <D_A^"P",K_x(D_B^"P)> . $
+$U=Z_A Z_B/R$ 为核排斥，$V_A,V_B$ 是仅由另一端核产生的吸引矩阵，$J$ 与 $K_x$ 为库仑/已加权精确交换。半局域 XC 按原子分摊、合并相加，在三项差中抵消，因此不需要重新做数值 XC 积分。
+
+== 3　σ/π/δ/φ：P 上的局域 AO 单指标投影
+P 本身只按空间位置分电子，没有天然的 σ/π/δ/φ 通道。要报告四通道，必须另加一套明确的局域角向约定。复用 Mulliken 的完整 s/p/d/f 局域正交投影 $Q_g$（保留 6D 迹与 10F 的迹；不删芯 p），但把它施加到*全分子所有 AO 壳*，因为 $D_A^"P"$ 在全部 AO 上均有分量：
+$ D_(A,g)^"MOCV" = (Q_g D_A^"P" + D_A^"P" Q_g)/2, quad sum_g D_(A,g)^"MOCV" = D_A^"P" . $
+这里 $Q_g$ 是沿 C2→C3 键轴的局域角向投影，g 为 σ、π、δ、φ；每端各得到四个通道密度。按与 Mulliken 相同的规则，用各通道电子数分摊核电荷、对所有通道对的 J/K 做交叉收缩，得 4×4 矩阵 $W_(g h)$ 并令
+$ E_g = 1/2 sum_h (W_(g h)+W_(h g)), quad sum_g E_g=M . $
+混合通道格各得一半；$W_(g g)$ 是对角块，不等于含混合项的通道总能 $E_g$。无 f 壳层时 φ 投影为零，故 φ 通道严格为零；有 f 壳层时本实现也保留 φ。*这是“Becke P + 局域 AO 角向”的复合约定，不是 P 自带的唯一分解；换正交化或通道归属约定会得到不同分量。*
+
+== 4　命令与仓库样例
+```sh
+cargo build --release --locked
+# 总量；乙烯 C1 和 C2 是第 1、4 号原子
+target/release/rswfn bondprop interaction 1 4 moles/C2H4.out --method becke --func b3lyp
+# 同时输出 σ/π/δ/φ、矩阵和闭合误差
+target/release/rswfn --json bondprop interaction 1 4 moles/C2H4.out --method becke --func b3lyp --decom
+```
+```rust
+use rswfn_api::{base::Mole, props::bondprop::energy::Calculator, rsxcs::XcFunc};
+let m = Mole::from_file("moles/C2H4.out");
+let calc = Calculator::with_func(&m, XcFunc::B3LYP);
+let e = calc.bond_interaction_energy_becke(0, 3).unwrap();
+let p = calc.bond_interaction_energy_becke_decom(0, 3).unwrap();
+println!("{} {}", e.total(), p.closure_error());
+// 网格收敛对照：calc.bond_interaction_energy_becke_with_grid(0, 3, 110, 1454)
+```
+#tab((1fr,1.25fr,1.25fr,1.2fr,1.3fr),("通道","A 电子数","B 电子数","能量 / Ha","kcal/mol"),(
+("σ","4.800256","4.800256","−1.558424","−977.9259"),("π","1.543713","1.543713","−0.929161","−583.0573"),("δ","0.003157","0.003157","−0.000813","−0.5103"),("φ","0","0","0","0"),("总计","6.347126","6.347126","−2.488398","−1561.4935")))
+上表是 `C2H4.out` 的 B3LYP/6-31G(d)，默认 110×1454 未裁剪网格。$M=-2.488398214357$ Ha；通道能分别是 σ −1.558424055484、π −0.929160966298、δ −0.000813192575、φ 0 Ha（4.800256 等为投影电子数，不是整数原子电荷）。开壳层调用返回错误，不自动改用 Mulliken；Mulliken 的开/闭壳层行为不变。`*_with_grid` 可检查网格收敛。
