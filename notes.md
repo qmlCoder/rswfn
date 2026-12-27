@@ -10,6 +10,18 @@
 - CLI：`rswfn bondprop interaction ... --method becke [--decom]`，默认方法仍为 Mulliken。Becke 当前仅支持闭壳层双占据轨道，开壳层返回明确错误；Mulliken 原开/闭壳层行为不变。
 - 文档：更新 `rswfn-api/README.md`、`rswfn-cli/README.md`、`rswfn-api/docs/键相互作用能.typ`（重新导出 PDF）。测试命令：`cargo test --release -p rswfn-api --test becke_interaction`、`cargo test --release -p rswfn-cli --test interaction`；全工作区 `cargo test --release --workspace --no-fail-fast` 通过。
 
+## 2026-12-26 发布 rswfn-api v0.5.0 到 crates.io
+
+- 版本 0.4.0 → 0.5.0（根 `Cargo.toml`、`Cargo.lock`；CLI 共用同一版本号）。
+- 本次包含 PR #4（`ec10571`）：`bond_interaction_energy` /
+  `bond_interaction_energy_decom` 与 CLI `bondprop interaction` 支持开壳层
+  （UHF/UKS、高自旋整数占据），并修正 Gaussian RO/U 占据读取。向后兼容的新功能，
+  按 0.x 规则走 minor。
+- 流程：仓库根 `cargo publish -p rswfn-api`（直连 crates.io，无需代理）。
+  依赖未变（`rsxcs 0.3`、`rsint 0.1.2`）。
+- 验证：`cargo test --workspace` 全部通过；`cargo publish --dry-run` 通过；
+  发布后 crates.io 显示 `rswfn-api 0.5.0`。版本号与 `notes.md` 变更尚未提交到 git。
+
 ## 2026-12-26 Mulliken 键相互作用能支持开壳层
 
 - `bond_interaction_energy`、`bond_interaction_energy_decom` 和 `bondprop interaction [--decom]` 支持 UHF/UKS（含非限制性单重态）及共用空间轨道的高自旋整数占据。原 `bondprop energy` 和 `moleprop pi-energy` 不切换到开壳层算法。
