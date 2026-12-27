@@ -1,9 +1,11 @@
 //! 闭壳层键能量分析与开/闭壳层键相互作用能。
 //!
 //! [`Calculator::bond_energy`] 是扣除原子对角密度块的四项差；
-//! [`Calculator::bond_interaction_energy`] 是 Mulliken 冻结原子对的三项差。
+//! [`Calculator::bond_interaction_energy`] 是 Mulliken 冻结原子对的三项差；
+//! [`Calculator::bond_interaction_energy_becke`] 是 Becke 加权占据空间投影的三项差。
 //! 两者的密度、核项及交换相关项约定不同，都不是解离能。
 
+mod becke;
 mod interaction;
 pub use interaction::{InteractionDecomposition, InteractionEnergy};
 

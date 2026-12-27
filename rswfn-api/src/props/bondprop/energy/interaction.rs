@@ -1,4 +1,4 @@
-//! 冻结的 Mulliken 原子对相互作用。不在可能非正定的原子/通道密度上求 XC。
+//! 冻结 Mulliken/Becke 原子对相互作用。不在可能非正定的原子/通道密度上求 XC。
 
 use std::array;
 use std::collections::HashMap;
@@ -44,7 +44,7 @@ impl InteractionEnergy {
     }
 }
 
-/// Mulliken 键相互作用能的可加分解。所有通道数组均按 σ、π、δ、φ 排列。
+/// Mulliken 或 Becke 键相互作用能的可加分解。所有通道数组均按 σ、π、δ、φ 排列。
 #[derive(Debug, Clone)]
 pub struct InteractionDecomposition {
     /// 不经通道投影独立计算的总量。
@@ -84,11 +84,11 @@ fn contract(d: &Mat, v: &Mat) -> f64 {
 }
 
 // 仅选密度的一个指标，然后对称化；不要用 P D Pᵀ（会丢掉跨中心/跨通道项）。
-fn sym(d: Mat) -> Mat {
+pub(super) fn sym(d: Mat) -> Mat {
     (&d + &d.t()) * 0.5
 }
 
-fn frame(axis: Vec3) -> Stm {
+pub(super) fn frame(axis: Vec3) -> Stm {
     let z = axis.normalize();
     let reference = if z.into_arr()[0].abs() < 0.8 { Vec3::new(1., 0., 0.) } else { Vec3::new(0., 1., 0.) };
     let y = z.cross(&reference).normalize();
@@ -114,7 +114,7 @@ fn complete_cartesian(l: usize, n: usize) -> Mat {
 
 // G 的列为局部谐函数在全局 raw AO 中的系数。投影 P_g = G mask_g G⁻¹，
 // 不是 G mask_g Gᵀ。复用 MOCV 键级的角向分类，但不能像价层键级那样删除芯 p。
-fn projectors(l: usize, n: usize, axes: &Stm) -> [Mat; 4] {
+pub(super) fn projectors(l: usize, n: usize, axes: &Stm) -> [Mat; 4] {
     let mut labels = btrans::ang2syms(l, "sph");
     let g = if n == labels.len() {
         mocv::get_tmat_sph(n, &axes.mat).reversed_axes()
@@ -130,7 +130,7 @@ fn projectors(l: usize, n: usize, axes: &Stm) -> [Mat; 4] {
     })
 }
 
-fn weights(population: [f64; 4]) -> Result<[f64; 4], String> {
+pub(super) fn weights(population: [f64; 4]) -> Result<[f64; 4], String> {
     let sum = population.iter().sum::<f64>();
     if !sum.is_finite() || sum <= 1e-10 {
         return Err(format!("原子 Mulliken 布居为 {sum}，无法按比例分摊核电荷"));
@@ -140,7 +140,7 @@ fn weights(population: [f64; 4]) -> Result<[f64; 4], String> {
 
 /// 校验总占据并给出自旋密度 Δ = Dα − Dβ 的带符号占据数。受限闭壳层返回 None。
 /// 按实际占据选择轨道，不假定占据轨道连续，也不以多重度或 AO 数猜测自旋块宽度。
-fn spin_occupations(occ: &[f64], nao: usize, [na, nb]: [usize; 2]) -> Result<Option<Vec<f64>>, String> {
+pub(super) fn spin_occupations(occ: &[f64], nao: usize, [na, nb]: [usize; 2]) -> Result<Option<Vec<f64>>, String> {
     if occ.iter().any(|&x| x != 0. && x != 1. && x != 2.) {
         return Err("键相互作用能仅支持整数占据数 0、1、2".into());
     }
@@ -162,7 +162,7 @@ fn spin_occupations(occ: &[f64], nao: usize, [na, nb]: [usize; 2]) -> Result<Opt
     Ok(Some(alpha.iter().copied().chain(beta.iter().map(|x| -x)).collect()))
 }
 
-struct Pair<'m> {
+pub(super) struct Pair<'m> {
     mole: &'m Mole,
     spin: Option<Mat>,
     atoms: [usize; 2],
@@ -176,7 +176,7 @@ struct Pair<'m> {
 }
 
 impl<'m> Pair<'m> {
-    fn new(mole: &'m Mole, func: XcFunc, a: usize, b: usize) -> Result<Self, String> {
+    pub(super) fn new(mole: &'m Mole, func: XcFunc, a: usize, b: usize) -> Result<Self, String> {
         let atoms = mole.atoms();
         let r = atoms.dist(a, b);
         if !r.is_finite() || r <= 1e-10 {
@@ -240,23 +240,40 @@ impl<'m> Pair<'m> {
         (j, k)
     }
 
+    /// 给定 A/B 两端的总密度，计算闭壳层交换（不含自旋密度的补正）。
+    fn bare_total(&self, da: &Mat, db: &Mat) -> InteractionEnergy {
+        let (j, kex) = self.jk(db);
+        InteractionEnergy {
+            nuclear: self.nuclear,
+            electrons_a_nucleus_b: contract(da, &self.vb),
+            electrons_b_nucleus_a: contract(db, &self.va),
+            coulomb: contract(da, &j),
+            exchange: -0.5 * contract(da, &kex),
+        }
+    }
+
     fn total(&self) -> Result<InteractionEnergy, String> {
         let [da, db] = self.atom_parts(self.mole.coefs().get_dmat("raw", self.mole));
-        let (j, kex) = self.jk(&db);
         // −Σ_s <D_As,Kx(D_Bs)> = −½(<D_A,Kx(D_B)> + <Δ_A,Kx(Δ_B)>)。
         // 后一项消去异自旋交换；核吸引和库仑仅用总密度。
-        let mut exchange = -0.5 * contract(&da, &kex);
+        let mut energy = self.bare_total(&da, &db);
         if let Some(spin) = &self.spin {
             let [sa, sb] = self.atom_parts(spin);
-            exchange -= 0.5 * contract(&sa, &self.jk(&sb).1);
+            energy.exchange -= 0.5 * contract(&sa, &self.jk(&sb).1);
         }
-        let energy = InteractionEnergy {
-            nuclear: self.nuclear,
-            electrons_a_nucleus_b: contract(&da, &self.vb),
-            electrons_b_nucleus_a: contract(&db, &self.va),
-            coulomb: contract(&da, &j),
-            exchange,
-        };
+        if !energy.total().is_finite() {
+            return Err("键相互作用能非有限，请检查轨道及基组".into());
+        }
+        Ok(energy)
+    }
+
+    /// 给定由外部投影（如 Becke 加权占据空间投影）得到的两端总密度，
+    /// 独立调用 J/K 求五项交叉能量。仅支持闭壳层双占据轨道。
+    pub(super) fn closed_shell_total(&self, da: &Mat, db: &Mat) -> Result<InteractionEnergy, String> {
+        if self.spin.is_some() {
+            return Err("Becke 加权占据空间投影目前仅支持闭壳层双占据轨道；开壳层请使用 Mulliken 方法".into());
+        }
+        let energy = self.bare_total(da, db);
         if !energy.total().is_finite() {
             return Err("键相互作用能非有限，请检查轨道及基组".into());
         }
@@ -287,6 +304,12 @@ impl<'m> Pair<'m> {
     fn decompose(&self) -> Result<InteractionDecomposition, String> {
         let energy = self.total()?;
         let [da, db] = self.channels(self.mole.coefs().get_dmat("raw", self.mole));
+        self.finish_decomposition(energy, da, db)
+    }
+
+    /// 从已经给定的原子通道密度组装可加能量矩阵。供 Mulliken 和 Becke 两类投影共用；
+    /// 若存在自旋密度（开壳层），仍对自旋密度用 Mulliken 原子通道投影补入交换项。
+    pub(super) fn finish_decomposition(&self, energy: InteractionEnergy, da: [Mat; 4], db: [Mat; 4]) -> Result<InteractionDecomposition, String> {
         let s = RsInt::new(self.mole).smat("raw");
         let population_a = da.each_ref().map(|d| contract(d, &s));
         let population_b = db.each_ref().map(|d| contract(d, &s));

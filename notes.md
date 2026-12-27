@@ -1,5 +1,15 @@
 # 变更记录
 
+## 2026-12-27 Becke 加权占据空间投影键相互作用能（功能分支）
+
+- 分支 `feat/becke-bond-interaction` 基于远程 `origin/main`（`15aae57`，含 PR #4 的开壳层 Mulliken 支持）；未修改 `main` 或原实验 `rswfn/` 源码副本。
+- `rswfn-api/src/props/bondprop/energy/becke.rs`：新增 `Calculator::bond_interaction_energy_becke`、`bond_interaction_energy_becke_decom`，以及 `*_with_grid` 网格检验接口。默认未裁剪 Becke 网格 110 径向 × 1454 Lebedev 球面点，与实验 8 的 P 结果一致。
+- 构造方法：对全部原子的占据轨道在未裁剪 Becke 权重格点上积分，得到占据空间 Gram 矩阵 `G_A`；用 `G=Σ_A G_A` 的对称逆平方根归一化，返回完整 AO 空间的 `D_A^P = F G_A F^T + (F G_A F^T)^T`（`F=C_occ G^{-1/2}`）。保留五项交叉能与冻结母体定义，不做片段 SCF，不是键解离能。
+- σ/π/δ/φ：对 P 的全部原子密度矩阵叠加沿键轴局域 AO 单指标投影 `D_{A,g}=(Q_g D_A^P+D_A^P Q_g)/2`，再组装 4×4 通道矩阵并取行/列平均。全分子所有 AO 壳均参与投影，因此闭合到 P 总量；当前五套基组无 f 函数，φ 严格为零，有 f 时 φ 可非零。该分解是 `P + local angular` 的复合约定，不宣称是 P 的内禀唯一分解。
+- 测试：新增 `rswfn-api/tests/becke_interaction.rs`（H2 闭合/端点交换、7F/10F φ、开壳层拒绝、乙烯 110×1454 默认网格回归），并扩展 CLI 集成测试。样例独立对照：实验 8 的 1,3-丁二烯 6-311G(d,p) 0°，P 总量 −947.07680400 kcal/mol，σ/π/δ/φ 分别为 −747.15109333/-198.82776588/-1.09794479/0 kcal/mol，与实验 8 Python/Rust 桥接结果一致；乙烯 B3LYP/6-31G(d) 默认网格 M=−2.488398214357 Ha。
+- CLI：`rswfn bondprop interaction ... --method becke [--decom]`，默认方法仍为 Mulliken。Becke 当前仅支持闭壳层双占据轨道，开壳层返回明确错误；Mulliken 原开/闭壳层行为不变。
+- 文档：更新 `rswfn-api/README.md`、`rswfn-cli/README.md`、`rswfn-api/docs/键相互作用能.typ`（重新导出 PDF）。测试命令：`cargo test --release -p rswfn-api --test becke_interaction`、`cargo test --release -p rswfn-cli --test interaction`；全工作区 `cargo test --release --workspace --no-fail-fast` 通过。
+
 ## 2026-12-26 Mulliken 键相互作用能支持开壳层
 
 - `bond_interaction_energy`、`bond_interaction_energy_decom` 和 `bondprop interaction [--decom]` 支持 UHF/UKS（含非限制性单重态）及共用空间轨道的高自旋整数占据。原 `bondprop energy` 和 `moleprop pi-energy` 不切换到开壳层算法。

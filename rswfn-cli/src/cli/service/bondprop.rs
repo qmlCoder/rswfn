@@ -101,8 +101,8 @@ pub fn decom(mole: &Mole, atm1: usize, atm2: usize) -> ServiceResult<Report> {
     Ok(report)
 }
 
-/// 冻结 Mulliken 原子对的三项差，非原有的密度扣除键能。
-pub fn interaction(mole: &Mole, atm1: usize, atm2: usize, decom: bool, func: Option<&str>) -> ServiceResult<Report> {
+/// 冻结原子对的三项差，非原有的密度扣除键能。`method` 选择 Mulliken 或 Becke。
+pub fn interaction(mole: &Mole, atm1: usize, atm2: usize, decom: bool, func: Option<&str>, method: &str) -> ServiceResult<Report> {
     const KCAL: f64 = 627.5094740631;
     const LABELS: [&str; 4] = ["σ", "π", "δ", "φ"];
     require_coefs(mole)?;
@@ -113,12 +113,26 @@ pub fn interaction(mole: &Mole, atm1: usize, atm2: usize, decom: bool, func: Opt
     };
     let (a, b) = (atm1 - 1, atm2 - 1);
     let syms = mole.atoms().syms();
-    let mut report = report_for(format!("Mulliken 键相互作用能: {atm1}({}) - {atm2}({})", syms[a], syms[b]), mole);
-    let parts = decom.then(|| calc.bond_interaction_energy_decom(a, b)).transpose()?;
-    let e = match &parts {
-        Some(p) => p.energy,
-        None => calc.bond_interaction_energy(a, b)?,
+    let (label, parts, e) = match method {
+        "mulliken" => {
+            let parts = decom.then(|| calc.bond_interaction_energy_decom(a, b)).transpose()?;
+            let e = match &parts {
+                Some(p) => p.energy,
+                None => calc.bond_interaction_energy(a, b)?,
+            };
+            ("Mulliken", parts, e)
+        }
+        "becke" => {
+            let parts = decom.then(|| calc.bond_interaction_energy_becke_decom(a, b)).transpose()?;
+            let e = match &parts {
+                Some(p) => p.energy,
+                None => calc.bond_interaction_energy_becke(a, b)?,
+            };
+            ("Becke", parts, e)
+        }
+        other => return Err(format!("未知的键相互作用分区方法: {other}（可用: mulliken | becke）")),
     };
+    let mut report = report_for(format!("{label} 键相互作用能: {atm1}({}) - {atm2}({})", syms[a], syms[b]), mole);
     let mut terms = Table::new(vec![Column::left("项目"), Column::right("Hartree"), Column::right("kcal/mol")]);
     for (name, value) in [
         ("核排斥", e.nuclear),
@@ -132,7 +146,12 @@ pub fn interaction(mole: &Mole, atm1: usize, atm2: usize, decom: bool, func: Opt
     }
     report.tables.push(terms);
     report.notes.push("M = E(A+B) − E(A) − E(B)；冻结母体密度，负值表示稳定化，不是解离能。".into());
-    if mole.coefs().obt_occs.contains(&1.) {
+    if method == "becke" {
+        report.notes.push("Becke 加权占据空间投影：使用未裁剪 Becke 网格 110 × 1454，当前仅支持闭壳层双占据轨道。".into());
+        if decom {
+            report.notes.push("σ/π/δ/φ 是 P 原子密度再叠加沿键轴局域 AO 单指标投影的复合约定；无 f 壳层时 φ 为零。".into());
+        }
+    } else if mole.coefs().obt_occs.contains(&1.) {
         let [na, nb] = mole.atoms().neles;
         report.notes.push(format!("母体 α/β 电子数：{na}/{nb}。静电和布居取总密度，精确交换仅计同自旋。"));
     }
