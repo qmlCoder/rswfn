@@ -15,7 +15,8 @@
   `energy.rs`，实现文件改为 `_BIE.rs` / `_becke.rs`）。向后兼容的新功能，按 0.x
   规则走 minor。
 - 验证：`cargo test --release --workspace` 全部通过；`cargo publish --dry-run` 通过；
-  发布后 crates.io 显示 `rswfn-api 0.6.1`。
+  发布后 crates.io 显示 `rswfn-api 0.6.1`；`rswfn-cli/scripts/release.sh` 发布 v0.6.1 的四个平台
+  二进制（Windows x64 / Linux x64 gnu、musl / aarch64 gnu）到 GitHub Release 与 OSS。
 
 ## 2026-12-31 键相互作用能方法集中到 `energy.rs`
 
