@@ -1,15 +1,16 @@
 /*
- * Windows/MSVC shims for symbols referenced by the c2rust-generated libxc code.
+ * POSIX/execinfo shims for symbols referenced by the c2rust-generated libxc code.
  *
  * The generated code assumes a POSIX libc environment:
  *   - stderr / fprintf / printf / sprintf / sscanf (stdio; MSVC symbols live
  *     in legacy_stdio_definitions.lib, but `stderr` itself is a macro there)
  *   - strcasecmp / strncasecmp (POSIX; MSVC has _stricmp / _strnicmp)
- *   - backtrace / backtrace_symbols_fd (execinfo.h, not available on MSVC)
+ *   - backtrace / backtrace_symbols_fd (execinfo.h, not available on MSVC
+ *     or musl libc)
  *
- * Only compiled on Windows; see build.rs.
+ * Compiled on Windows/MSVC and musl targets; see build.rs.
  */
-#ifdef _WIN32
+#if defined(_WIN32)
 #include <stdio.h>
 #include <string.h>
 
@@ -34,6 +35,19 @@ int strncasecmp(const char *a, const char *b, size_t n) {
     return _strnicmp(a, b, n);
 }
 
+int backtrace(void **buffer, int size) {
+    (void)buffer;
+    (void)size;
+    return 0;
+}
+
+void backtrace_symbols_fd(void *const *buffer, int size, int fd) {
+    (void)buffer;
+    (void)size;
+    (void)fd;
+}
+#elif defined(__linux__) && !defined(__GLIBC__)
+/* musl libc 没有 execinfo.h，为 c2rust 生成的 libxc 错误日志提供空桩。 */
 int backtrace(void **buffer, int size) {
     (void)buffer;
     (void)size;

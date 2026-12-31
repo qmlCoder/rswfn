@@ -1,15 +1,21 @@
 # 变更记录
 
-## 2026-12-31 发布 rswfn-api v0.6.0 到 crates.io
+## 2026-12-31 发布 rswfn-api v0.6.1 到 crates.io（含 musl 链接修复）
 
-- 版本 0.5.0 → 0.6.0（根 `Cargo.toml`、`Cargo.lock`；CLI 共用同一版本号）。
-- 本次自 0.5.0 以来新增 Becke 加权占据空间投影键相互作用能（闭壳层 / UHF-UKS /
-  高自旋共用轨道）及 σ/π/δ/φ 分解，另有内部重构（方法集中到 `energy.rs`，实现
-  文件改为 `_BIE.rs` / `_becke.rs`）。向后兼容的新功能，按 0.x 规则走 minor。
-- 流程：`cargo publish -p rswfn-api --allow-dirty`（直连 crates.io，无需代理）。
-  依赖未变（`rsxcs 0.3`、`rsint 0.1.2`）。
+- 0.6.0 发布后立即发现 `x86_64-unknown-linux-musl` 链接失败：c2rust 生成的 libxc
+  代码引用 glibc 的 `backtrace` / `backtrace_symbols_fd`，而 musl 没有 `execinfo.h`；
+  原来的 `c2rust_shims.c` 只在 Windows 编译。
+- 修复：`rswfn-api/build.rs` 在 `target_env == "musl"` 时也编译 `c2rust_shims.c`；
+  `c2rust_shims.c` 增加 musl 分支的空桩（仅 `backtrace` 相关两个函数）。
+  glibc 与 Windows 构建不变。
+- 版本 0.6.0 → 0.6.1（根 `Cargo.toml`、`Cargo.lock`），重新 `cargo publish -p rswfn-api --allow-dirty`，
+  并 yank 0.6.0（其仅 musl 源码构建受影响）。
+- 本次自 0.5.0 以来的内容：新增 Becke 加权占据空间投影键相互作用能（闭壳层 /
+  UHF-UKS / 高自旋共用轨道）及 σ/π/δ/φ 分解，另有内部重构（方法集中到
+  `energy.rs`，实现文件改为 `_BIE.rs` / `_becke.rs`）。向后兼容的新功能，按 0.x
+  规则走 minor。
 - 验证：`cargo test --release --workspace` 全部通过；`cargo publish --dry-run` 通过；
-  发布后 crates.io 显示 `rswfn-api 0.6.0`。
+  发布后 crates.io 显示 `rswfn-api 0.6.1`。
 
 ## 2026-12-31 键相互作用能方法集中到 `energy.rs`
 
