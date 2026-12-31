@@ -5,7 +5,7 @@ default-members = ["rswfn-api", "rswfn-cli"]
 
 # 整个工作空间共享的元数据；改版本号只需改这里的 `version`。
 [workspace.package]
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 authors = ["Shi Xiaofei"]
 license = "MIT OR Apache-2.0"

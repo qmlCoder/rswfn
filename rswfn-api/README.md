@@ -93,11 +93,12 @@ println!("σ(A)–π(B) = {} Ha", parts.matrix[0][1].total());
 
 [Derivation, conventions and examples (Chinese PDF)](docs/键相互作用能.pdf)
 
-For the **Becke-weighted occupied-space projection** (closed-shell only),
+For the **Becke-weighted occupied-space projection** (closed and open shells),
 `bond_interaction_energy_becke` / `bond_interaction_energy_becke_decom` return
 the same five signed terms and the optional composite σ/π/δ/φ decomposition.
 The atomic density is integrated from occupied orbitals on Becke-weighted
-grids and normalized by the total occupied Gram matrix. The default unpruned
+grids and normalized by the total occupied Gram matrix; open-shell exchange
+uses spin-resolved projections. The default unpruned
 grid is 110 radial × 1454 Lebedev points; use the `*_with_grid` variants for
 grid-convergence checks. No f shells means φ is zero; with f shells the local
 AO projector retains the φ channel. This is a composite convention

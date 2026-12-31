@@ -1,8 +1,11 @@
-- 本仓库是一个 Cargo workspace：`rswfn-api`（波函数分析库）与 `rswfn-cli`（命令行前端，二进制名 `rswfn`）。
-- 生成文档时优先生成 typst 文档，并同时导出 pdf，放在各 crate 的 `docs/` 文件夹中（库文档在 `rswfn-api/docs/`，CLI 文档在 `rswfn-cli/docs/`）。
-- 当在 `rswfn-api` 中新增方法时，应同步在 `rswfn-cli` 中加入对应的命令行子命令。
-- 每次修改程序后，把修改记录在仓库根目录的 `notes.md` 中。
-- 版本号统一在根 `Cargo.toml` 的 `[workspace.package] version` 中维护（库与 CLI 共用）。
-- 发布库：先改根 `Cargo.toml` 的版本号，再在仓库根执行 `cargo publish -p rswfn-api`（或在 `rswfn-api/` 下执行 `cargo publish`）上传 `crates.io`。二进制、安装脚本与 GitHub/OSS Release 的发布在 `rswfn-cli` 项目里进行，见其 `AGENTS.md`。
-- `rsbse` 的源代码在 `E:\code\rsbse`，如果有本程序需要的话可以修改其代码并更新到 `crates.io` 上，然后本程序更新其版本依赖即可。
+- 本仓库是一个 Cargo workspace：`rswfn-api`（波函数分析库）与 `rswfn-cli`（命令行前端，二进制名 `rswfn`）
+- 生成文档时优先生成 typst 文档，并同时导出 pdf，放在各 crate 的 `docs/` 文件夹中（库文档在 `rswfn-api/docs/`，CLI 文档在 `rswfn-cli/docs/`）
+- 当在 `rswfn-api` 中新增方法时，应同步在 `rswfn-cli` 中加入对应的命令行子命令
+- 每次修改程序后，把修改记录在仓库根目录的 `notes.md` 中
+- 版本号统一在根 `Cargo.toml` 的 `[workspace.package] version` 中维护（库与 CLI 共用）
+- 发布库：先改根 `Cargo.toml` 的版本号，再在仓库根执行 `cargo publish -p rswfn-api`，上传 `crates.io`。二进制、安装脚本与 GitHub/OSS Release 的发布在 `rswfn-cli` 项目里进行，见其 `AGENTS.md`。然后本仓库更新到GitHub，然后在触发一下`pywfn`(E:\code\pywfn)的发布流程
+- `rsbse` 的源代码在 `E:\code\rsbse`，如果有本程序需要的话可以修改其代码并更新到 `crates.io` 上，然后本程序更新其版本依赖即可
 - 当要添加泛函时，添加的是DFT常用的泛函而不是rsxcs(libcx)中的短名，根据泛函名来自动确定如何由rsxcs中的短命泛函组合，然后在其features添加对应的泛函支持，只添加必要的不要全都添加
+- 以`_`开头的`rs`文件，是用来放方法的，本身不向外公开，内部不需要Calculator，纯函数就行，其调用接口放到对应的Calculator中对外公开
+- 分属性计算器先根据计算目标分类，再根据物理量类型分类
+- 代码的变量名尽量不要用单个字母，要根据含义命名变量，但是也尽量不要太长

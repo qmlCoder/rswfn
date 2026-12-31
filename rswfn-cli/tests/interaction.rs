@@ -39,7 +39,7 @@ fn radical_anion_uses_ub3lyp_from_fch() {
 }
 
 #[test]
-fn becke_interaction_reports_channels_and_rejects_open_shell() {
+fn becke_interaction_reports_channels_and_supports_open_shell() {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../moles/C2H4.out");
     let out = Command::new(env!("CARGO_BIN_EXE_rswfn"))
         .args(["--json", "bondprop", "interaction", "1", "4", path, "--func", "b3lyp", "--method", "becke", "--decom"])
@@ -57,12 +57,20 @@ fn becke_interaction_reports_channels_and_rejects_open_shell() {
     assert!((value(1, 2, 5) + 0.000813192575).abs() < 2e-7);
     assert!(value(1, 3, 5).abs() < 1e-12);
     assert!(doc["notes"].as_array().unwrap().iter().any(|n| n.as_str().unwrap().contains("Becke")));
-    // 开壳层波函数应返回非零退出码，不静默改用 Mulliken。
+    // 开壳层波函数按自旋分辨的占据轨道投影计算，并输出同自旋交换与闭合的通道能。
     let radical = concat!(env!("CARGO_MANIFEST_DIR"), "/../moles/C6H6_N.fch");
-    let bad = Command::new(env!("CARGO_BIN_EXE_rswfn"))
-        .args(["bondprop", "interaction", "1", "2", radical, "--method", "becke"])
+    let open = Command::new(env!("CARGO_BIN_EXE_rswfn"))
+        .args(["--json", "bondprop", "interaction", "1", "2", radical, "--method", "becke", "--decom"])
         .output()
         .unwrap();
-    assert!(!bad.status.success());
-    assert!(String::from_utf8_lossy(&bad.stderr).contains("闭壳层"));
+    assert!(open.status.success(), "{}", String::from_utf8_lossy(&open.stderr));
+    let doc: serde_json::Value = serde_json::from_slice(&open.stdout).unwrap();
+    let tables = doc["tables"].as_array().unwrap();
+    assert_eq!(tables.len(), 3);
+    let value = |table: usize, row: usize, col: usize| tables[table]["rows"][row][col].as_str().unwrap().parse::<f64>().unwrap();
+    let total = value(0, 5, 1);
+    let sum: f64 = (0..4).map(|g| value(1, g, 5)).sum();
+    assert!((sum - total).abs() < 1e-5, "{sum} != {total}");
+    assert!(value(0, 4, 1).abs() > 1e-3);
+    assert!(doc["notes"].as_array().unwrap().iter().any(|n| n.as_str().unwrap().contains("22/21")));
 }

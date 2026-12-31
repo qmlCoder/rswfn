@@ -5,16 +5,18 @@
 //! [`Calculator::bond_interaction_energy_becke`] 是 Becke 加权占据空间投影的三项差。
 //! 两者的密度、核项及交换相关项约定不同，都不是解离能。
 
-mod becke;
-mod interaction;
-pub use interaction::{InteractionDecomposition, InteractionEnergy};
+#[allow(non_snake_case)]
+mod _BIE;
+mod _becke;
+use _BIE::Pair;
+pub use _BIE::{InteractionDecomposition, InteractionEnergy};
 
 use std::collections::HashMap;
 
 use ndarray::Array2;
 
 use crate::base::{Mole, Stm, Vec3};
-use crate::props::moleprop::energy as mole_energy;
+use crate::props::moleprop::energy::{self as mole_energy, prepare_wavefunction};
 use crate::props::orbtprop::mocv::{MocvDest, mocv_atos};
 use crate::props::orbtprop::obtmat;
 use crate::qmcal::guess::Guess;
@@ -245,5 +247,63 @@ impl<'m> Calculator<'m> {
             vals[i] = eval.bond_energy_with(&dmat_a, &dmat_b);
         }
         Ok((vals[0], vals[1], vals[2], vals[3]))
+    }
+
+    /// Mulliken 键相互作用能 `M = E(A+B) − E(A) − E(B)`（0 基原子序号，Hartree）。
+    ///
+    /// 固定母体密度，`D_A = (P_A D + D P_Aᵀ)/2`。开壳层按同自旋计算交换，
+    /// 支持 α | β 等宽的 UHF/UKS 和共用空间轨道的高自旋整数占据。动能与按原子归属的
+    /// 半局域 XC 在三项差中抵消，保留核排斥、两向核吸引、库仑和精确交换。
+    /// 不做片段自洽，不是键解离能。仅适用于全电子 s/p/d/f 和 HF 或 rsxcs 支持的泛函。
+    pub fn bond_interaction_energy(&self, a: usize, b: usize) -> Result<InteractionEnergy, String> {
+        self.check_atoms(a, b)?;
+        let (owned, func) = prepare_wavefunction(self.mole, self.func)?;
+        Pair::new(owned.as_ref().unwrap_or(self.mole), func, a, b)?.total()
+    }
+
+    /// 沿键轴按 MOCV 角向分类分解 [`Self::bond_interaction_energy`]。
+    ///
+    /// 保留芯层和 Cartesian 迹空间。每端按 Mulliken 布居分摊核电荷；若任一端
+    /// 总布居非正或近零则报错。分解只是一种可加的归属约定，不是独立断键能。
+    pub fn bond_interaction_energy_decom(&self, a: usize, b: usize) -> Result<InteractionDecomposition, String> {
+        self.check_atoms(a, b)?;
+        let (owned, func) = prepare_wavefunction(self.mole, self.func)?;
+        Pair::new(owned.as_ref().unwrap_or(self.mole), func, a, b)?.decompose()
+    }
+
+    /// Becke 加权占据空间投影的键相互作用能（0 基原子序号，Hartree）。
+    ///
+    /// 原子密度由占据轨道在各原子的 Becke 格点权重下积分，再用总 Gram 的
+    /// 逆平方根归一化；五项交叉能量沿用冻结母体定义，不做片段自洽。支持
+    /// 闭壳层、UHF/UKS（α | β 等宽）及高自旋共用轨道，全电子 s/p/d/f 基函数。
+    /// 默认使用未裁剪 Becke 网格（110 个径向点 × 1454 个球面点）。
+    pub fn bond_interaction_energy_becke(&self, a: usize, b: usize) -> Result<InteractionEnergy, String> {
+        Ok(_becke::run(self, a, b, _becke::BECKE_DEFAULT_NRAD, _becke::BECKE_DEFAULT_NSPH, false)?.0)
+    }
+
+    /// 在给定未裁剪 Becke 网格 `(nrad, nsph)` 下计算 Becke 键相互作用能。
+    ///
+    /// 供网格收敛检验与测试使用；主结果应使用 [`Self::bond_interaction_energy_becke`]
+    /// 的 `110 × 1454` 默认网格。
+    pub fn bond_interaction_energy_becke_with_grid(&self, a: usize, b: usize, nrad: usize, nsph: usize) -> Result<InteractionEnergy, String> {
+        Ok(_becke::run(self, a, b, nrad, nsph, false)?.0)
+    }
+
+    /// Becke 键相互作用能，并叠加沿键轴的局域 AO σ/π/δ/φ 分解。
+    ///
+    /// 分解规则是对 P 的原子密度矩阵施加单指标投影
+    /// `D_{A,g} = (Q_g D_A + D_A Q_g)/2`，再按实验 8 的规则组装 4×4
+    /// 通道矩阵并把混合格平分为 `E_g = Σ_h (W_{g h}+W_{h g})/2`。
+    /// `sum_g D_{A,g}=D_A`、`sum_g E_g=M`。无 f 壳层时 φ 恒为零。
+    /// 这是“P + 局域 AO 角向标签”的复合约定，不是 P 自带的天然通道。
+    pub fn bond_interaction_energy_becke_decom(&self, a: usize, b: usize) -> Result<InteractionDecomposition, String> {
+        _becke::run(self, a, b, _becke::BECKE_DEFAULT_NRAD, _becke::BECKE_DEFAULT_NSPH, true)?
+            .1
+            .ok_or_else(|| "Becke 分解未生成结果".into())
+    }
+
+    /// 在给定未裁剪 Becke 网格 `(nrad, nsph)` 下做 Becke 键相互作用能及局域角向分解。
+    pub fn bond_interaction_energy_becke_decom_with_grid(&self, a: usize, b: usize, nrad: usize, nsph: usize) -> Result<InteractionDecomposition, String> {
+        _becke::run(self, a, b, nrad, nsph, true)?.1.ok_or_else(|| "Becke 分解未生成结果".into())
     }
 }

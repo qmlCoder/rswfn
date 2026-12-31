@@ -1,5 +1,37 @@
 # 变更记录
 
+## 2026-12-31 发布 rswfn-api v0.6.0 到 crates.io
+
+- 版本 0.5.0 → 0.6.0（根 `Cargo.toml`、`Cargo.lock`；CLI 共用同一版本号）。
+- 本次自 0.5.0 以来新增 Becke 加权占据空间投影键相互作用能（闭壳层 / UHF-UKS /
+  高自旋共用轨道）及 σ/π/δ/φ 分解，另有内部重构（方法集中到 `energy.rs`，实现
+  文件改为 `_BIE.rs` / `_becke.rs`）。向后兼容的新功能，按 0.x 规则走 minor。
+- 流程：`cargo publish -p rswfn-api --allow-dirty`（直连 crates.io，无需代理）。
+  依赖未变（`rsxcs 0.3`、`rsint 0.1.2`）。
+- 验证：`cargo test --release --workspace` 全部通过；`cargo publish --dry-run` 通过；
+  发布后 crates.io 显示 `rswfn-api 0.6.0`。
+
+## 2026-12-31 键相互作用能方法集中到 `energy.rs`
+
+- 将 `Calculator` 的键相互作用能方法移入 `rswfn-api/src/props/bondprop/energy.rs`：
+  `bond_interaction_energy` / `bond_interaction_energy_decom`（Mulliken）从
+  `energy/interaction.rs` 迁出，`bond_interaction_energy_becke*` 四个网格/分解方法从
+  `energy/becke.rs` 迁出；实现仍留在子模块，只把 `Pair::{total, decompose}` 与
+  `becke::run` 提升为 `pub(super)`，并清理 `interaction.rs` 中不再使用的导入。
+- 验证：`cargo test --release --workspace` 全部通过（`interaction` 7/7、`becke_interaction` 5/5、CLI `interaction` 3/3）。
+  此前记录的 `open_shell_shared_and_unrestricted_blocks_agree` 0×0 Gram panic 已不再复现。
+- 文件改名：`energy/interaction.rs` → `energy/_BIE.rs`，`energy/becke.rs` →
+  `energy/_becke.rs`；模块名同步改为 `_BIE`（`#[allow(non_snake_case)] mod _BIE;`）
+  与 `_becke`，`_becke.rs` 内部改引用 `super::_BIE`。
+
+## 2026-12-28 Becke 加权占据空间投影支持开壳层
+
+- `becke.rs`：按占据数拆出 α、β 各自占据的空间轨道（闭壳层、共用空间轨道的高自旋开壳层、UHF/UKS 等宽两块），分别积分 `G_A^s` 并用 `(G^s)^(-1/2)` 归一化；`D_A^s = sym(F^s G_A^s F^{sT})`，总密度 `D_A = D_A^α + D_A^β`，自旋密度 `Δ_A = D_A^α − D_A^β`。闭壳层 `C^α = C^β` 只积分一套 Gram，结果与原先 `D_A = X + Xᵀ` 完全一致。
+- 交换项改为 `−½(<D_A,Kx(D_B)> + <Δ_A,Kx(Δ_B)>)`，通道分解同样对总密度和自旋密度做局域 AO 投影（`finish_decomposition_with_spin`）；纯泛函不需要自旋密度补正。Mulliken 路径行为不变。
+- 测试：`becke_interaction.rs` 用共用轨道与 UHF 分块等价性（HF/B3LYP/M06-L/wB97XD）及 `C6H6_N.fch` 开壳层闭合/转置检查替换原来的开壳层拒绝测试；CLI 测试改为检查开壳层 Becke 输出闭合。
+- 文档同步：`becke.rs` 注释、`bondprop.rs` 说明、`cli/mod.rs` 帮助、两份 README；`notes.md` 本条。
+- 应用：用此实现重算 `E:\articles\MOCV` 中 N₂、Cr₂、P₂Si₂⁻ 与丁二烯扭转扫描的 Becke 键相互作用能及 σ/π/δ/φ 分解（结果见该项目的 `manus/results/键相互作用能-becke.typ`）。
+
 ## 2026-12-27 Becke 加权占据空间投影键相互作用能（功能分支）
 
 - 分支 `feat/becke-bond-interaction` 基于远程 `origin/main`（`15aae57`，含 PR #4 的开壳层 Mulliken 支持）；未修改 `main` 或原实验 `rswfn/` 源码副本。

@@ -5,11 +5,9 @@ use std::collections::HashMap;
 
 use ndarray::{Array2, Axis, Zip, s};
 
-use super::Calculator;
 use crate::base::{Mole, Stm, Vec3};
 use crate::datas::btrans;
 use crate::maths;
-use crate::props::moleprop::energy::prepare_wavefunction;
 use crate::props::orbtprop::mocv::{self, MocvDest, OrderDType};
 use crate::qmcal::ks;
 use crate::rsint::{Engine, RsInt};
@@ -252,7 +250,7 @@ impl<'m> Pair<'m> {
         }
     }
 
-    fn total(&self) -> Result<InteractionEnergy, String> {
+    pub(super) fn total(&self) -> Result<InteractionEnergy, String> {
         let [da, db] = self.atom_parts(self.mole.coefs().get_dmat("raw", self.mole));
         // −Σ_s <D_As,Kx(D_Bs)> = −½(<D_A,Kx(D_B)> + <Δ_A,Kx(Δ_B)>)。
         // 后一项消去异自旋交换；核吸引和库仑仅用总密度。
@@ -267,17 +265,24 @@ impl<'m> Pair<'m> {
         Ok(energy)
     }
 
-    /// 给定由外部投影（如 Becke 加权占据空间投影）得到的两端总密度，
-    /// 独立调用 J/K 求五项交叉能量。仅支持闭壳层双占据轨道。
-    pub(super) fn closed_shell_total(&self, da: &Mat, db: &Mat) -> Result<InteractionEnergy, String> {
+    /// 给定由外部投影（如 Becke 加权占据空间投影）得到的两端总密度
+    /// `da, db` 与自旋密度 `sa = D_A^α − D_A^β`、`sb`，独立调用 J/K 求五项交叉能量。
+    /// 开壳层按 `−½(<D_A,Kx(D_B)> + <Δ_A,Kx(Δ_B)>)` 补入交换项；纯泛函无精确交换，
+    /// 不需要自旋密度补正。闭壳层的 `sa, sb` 为零。
+    pub(super) fn total_with_spin(&self, da: &Mat, db: &Mat, sa: &Mat, sb: &Mat) -> Result<InteractionEnergy, String> {
+        let mut energy = self.bare_total(da, db);
         if self.spin.is_some() {
-            return Err("Becke 加权占据空间投影目前仅支持闭壳层双占据轨道；开壳层请使用 Mulliken 方法".into());
+            energy.exchange -= 0.5 * contract(sa, &self.jk(sb).1);
         }
-        let energy = self.bare_total(da, db);
         if !energy.total().is_finite() {
             return Err("键相互作用能非有限，请检查轨道及基组".into());
         }
         Ok(energy)
+    }
+
+    /// 是否存在需要自旋密度补正的开壳层精确交换。
+    pub(super) fn has_exchange_spin(&self) -> bool {
+        self.spin.is_some()
     }
 
     fn channels(&self, d: &Mat) -> [[Mat; 4]; 2] {
@@ -301,15 +306,25 @@ impl<'m> Pair<'m> {
         })
     }
 
-    fn decompose(&self) -> Result<InteractionDecomposition, String> {
+    pub(super) fn decompose(&self) -> Result<InteractionDecomposition, String> {
         let energy = self.total()?;
         let [da, db] = self.channels(self.mole.coefs().get_dmat("raw", self.mole));
         self.finish_decomposition(energy, da, db)
     }
 
     /// 从已经给定的原子通道密度组装可加能量矩阵。供 Mulliken 和 Becke 两类投影共用；
-    /// 若存在自旋密度（开壳层），仍对自旋密度用 Mulliken 原子通道投影补入交换项。
+    /// 若存在自旋密度（开壳层），对自旋密度用本方法自己的通道投影补入交换项。
     pub(super) fn finish_decomposition(&self, energy: InteractionEnergy, da: [Mat; 4], db: [Mat; 4]) -> Result<InteractionDecomposition, String> {
+        let spin_channels = self.spin.as_ref().map(|spin| {
+            let [sa, sb] = self.channels(spin);
+            (sa, sb)
+        });
+        self.finish_decomposition_with_spin(energy, da, db, spin_channels)
+    }
+
+    /// 与 [`Self::finish_decomposition`] 相同，但自旋密度通道由调用方给出。
+    /// Becke 投影的原子自旋密度 `Δ_A = D_A^α − D_A^β` 不能再用 Mulliken 原子块投影。
+    pub(super) fn finish_decomposition_with_spin(&self, energy: InteractionEnergy, da: [Mat; 4], db: [Mat; 4], spin_channels: Option<([Mat; 4], [Mat; 4])>) -> Result<InteractionDecomposition, String> {
         let s = RsInt::new(self.mole).smat("raw");
         let population_a = da.each_ref().map(|d| contract(d, &s));
         let population_b = db.each_ref().map(|d| contract(d, &s));
@@ -335,8 +350,7 @@ impl<'m> Pair<'m> {
             }
         }
         // 与总密度独立遍历：即使某一通道的 α、β 之和为零，差也未必为零。
-        if let Some(spin) = &self.spin {
-            let [sa, sb] = self.channels(spin);
+        if let Some((sa, sb)) = &spin_channels {
             for (h, sh) in sb.iter().enumerate() {
                 if sh.iter().all(|&x| x == 0.) {
                     continue;
@@ -358,30 +372,6 @@ impl<'m> Pair<'m> {
             return Err(format!("键相互作用能分解不闭合，偏差 {err:e} Hartree"));
         }
         Ok(result)
-    }
-}
-
-impl Calculator<'_> {
-    /// Mulliken 键相互作用能 `M = E(A+B) − E(A) − E(B)`（0 基原子序号，Hartree）。
-    ///
-    /// 固定母体密度，`D_A = (P_A D + D P_Aᵀ)/2`。开壳层按同自旋计算交换，
-    /// 支持 α | β 等宽的 UHF/UKS 和共用空间轨道的高自旋整数占据。动能与按原子归属的
-    /// 半局域 XC 在三项差中抵消，保留核排斥、两向核吸引、库仑和精确交换。
-    /// 不做片段自洽，不是键解离能。仅适用于全电子 s/p/d/f 和 HF 或 rsxcs 支持的泛函。
-    pub fn bond_interaction_energy(&self, a: usize, b: usize) -> Result<InteractionEnergy, String> {
-        self.check_atoms(a, b)?;
-        let (owned, func) = prepare_wavefunction(self.mole, self.func)?;
-        Pair::new(owned.as_ref().unwrap_or(self.mole), func, a, b)?.total()
-    }
-
-    /// 沿键轴按 MOCV 角向分类分解 [`Self::bond_interaction_energy`]。
-    ///
-    /// 保留芯层和 Cartesian 迹空间。每端按 Mulliken 布居分摊核电荷；若任一端
-    /// 总布居非正或近零则报错。分解只是一种可加的归属约定，不是独立断键能。
-    pub fn bond_interaction_energy_decom(&self, a: usize, b: usize) -> Result<InteractionDecomposition, String> {
-        self.check_atoms(a, b)?;
-        let (owned, func) = prepare_wavefunction(self.mole, self.func)?;
-        Pair::new(owned.as_ref().unwrap_or(self.mole), func, a, b)?.decompose()
     }
 }
 

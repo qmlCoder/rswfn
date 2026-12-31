@@ -1,9 +1,10 @@
 //! Becke 加权占据空间投影的冻结键相互作用能。
 //!
-//! 与 [`super::interaction`] 的 Mulliken 原子块不同，这里先把每个原子的
+//! 与 [`super::_BIE`] 的 Mulliken 原子块不同，这里先把每个原子的
 //! Becke 权重积分到占据轨道的 Gram 矩阵中，再用总 Gram 的逆平方根归一化，
-//! 得到覆盖整个分子 AO 空间的两端原子密度 `D_A^P`、`D_B^P`。随后沿用相同的
-//! 五项交叉能量定义 `M = E(A+B) − E(A) − E(B)`。
+//! 得到覆盖整个分子 AO 空间的两端原子密度 `D_A^P`、`D_B^P`。开壳层按
+//! α、β 自旋分别投影，交换项由总密度与自旋密度 `Δ = D^α − D^β` 给出。
+//! 随后沿用相同的五项交叉能量定义 `M = E(A+B) − E(A) − E(B)`。
 //!
 //! 局域角向 σ/π/δ/φ 分解是**复合约定**：对 P 的两端原子密度再施加沿键轴的
 //! 单指标局域 AO 投影并对称化。它与 P 的总量严格闭合，但不是 P 自带的唯一标签。
@@ -14,8 +15,8 @@ use std::collections::HashMap;
 use ndarray::{Array2, ArrayView2, Axis, s};
 use rayon::prelude::*;
 
+use super::_BIE::{self, InteractionDecomposition, InteractionEnergy, Pair};
 use super::Calculator;
-use super::interaction::{self, InteractionDecomposition, InteractionEnergy, Pair};
 use crate::base::Mole;
 use crate::datas::{FACS, btrans, lebedev};
 use crate::maths;
@@ -204,49 +205,127 @@ fn inv_sqrt_psd(g: &Mat) -> Result<Mat, String> {
     Ok(vecs.dot(&d).dot(&vecs.t()))
 }
 
-/// 闭壳层检查并返回双占据轨道系数；Becke 投影当前仅支持每轨道占据 2。
-fn closed_shell_occupied(mole: &Mole) -> Result<Mat, String> {
+/// 每个原子、每种自旋的 Becke 投影密度矩阵。
+struct SpinDensity {
+    alpha: Mat,
+    beta: Mat,
+}
+
+impl SpinDensity {
+    /// 总密度 `D_A = D_A^α + D_A^β`。
+    fn total(&self) -> Mat {
+        &self.alpha + &self.beta
+    }
+
+    /// 自旋密度 `Δ_A = D_A^α − D_A^β`。
+    fn spin(&self) -> Mat {
+        &self.alpha - &self.beta
+    }
+}
+
+/// 按实际占据数拆出 α、β 自旋各自占据的空间轨道系数，每列单占据。
+///
+/// 支持三类波函数：受限闭壳层（双占据给 α、β 各一列）、共用空间轨道的
+/// 高自旋开壳层（双占据给 α、β 各一列，单占据只给 α）、UHF/UKS
+/// （α | β 两组等宽轨道，各块占据数为 0 或 1）。
+fn spin_coefficients(mole: &Mole) -> Result<[Mat; 2], String> {
     let coefs = mole.coefs();
     let c = coefs.get_cmat("raw", mole);
     let occ = &coefs.obt_occs;
     if c.ncols() != occ.len() {
         return Err("轨道系数列数与占据数长度不一致".into());
     }
-    let spin = interaction::spin_occupations(occ, c.nrows(), mole.atoms().neles)?;
-    if spin.is_some() {
-        return Err("Becke 加权占据空间投影目前仅支持闭壳层双占据轨道；开壳层请使用 Mulliken 方法".into());
+    if c.nrows() != mole.basis().atos().len("raw") {
+        return Err("轨道系数行数与 raw AO 数不一致".into());
     }
-    let cols: Vec<usize> = occ.iter().enumerate().filter_map(|(i, &x)| (x == 2.0).then_some(i)).collect();
-    if cols.is_empty() {
-        return Err("Becke 投影没有找到占据数为 2 的轨道".into());
+    if occ.iter().any(|&x| x != 0. && x != 1. && x != 2.) {
+        return Err("Becke 加权占据空间投影仅支持整数占据数 0、1、2".into());
     }
-    Ok(c.select(Axis(1), &cols))
+    let nao = c.nrows();
+    let [na, nb] = mole.atoms().neles;
+    let doubles = occ.iter().filter(|&&x| x == 2.).count();
+    let singles = occ.iter().filter(|&&x| x == 1.).count();
+    if doubles > 0 || singles == 0 || (nb == 0 && occ.len() <= nao) {
+        // 共用空间轨道：双占据给 α、β 各一列，单占据只给 α。
+        if occ.len() > nao || doubles != nb || doubles + singles != na {
+            return Err("共用空间轨道的占据数与 α/β 电子数不符".into());
+        }
+        let alpha_cols: Vec<usize> = occ.iter().enumerate().filter_map(|(i, &x)| (x > 0.).then_some(i)).collect();
+        let beta_cols: Vec<usize> = occ.iter().enumerate().filter_map(|(i, &x)| (x == 2.).then_some(i)).collect();
+        if alpha_cols.is_empty() && beta_cols.is_empty() {
+            return Err("Becke 投影没有找到占据轨道".into());
+        }
+        let alpha = c.select(Axis(1), &alpha_cols);
+        let beta = if alpha_cols == beta_cols { alpha.clone() } else { c.select(Axis(1), &beta_cols) };
+        return Ok([alpha, beta]);
+    }
+    // UHF/UKS：α | β 等宽两块，各块占据数为 0 或 1，允许每块少于 raw AO 数。
+    let (alpha_occ, beta_occ) = occ.split_at(occ.len() / 2);
+    let nocc = |block: &[f64]| block.iter().filter(|&&x| x == 1.).count();
+    if alpha_occ.len() != beta_occ.len() || alpha_occ.len() > nao || nocc(alpha_occ) != na || nocc(beta_occ) != nb {
+        return Err("非限制性轨道必须按 α、β 等宽排列，且占据数与两种自旋的电子数相符".into());
+    }
+    let half = alpha_occ.len();
+    let alpha_cols: Vec<usize> = alpha_occ.iter().enumerate().filter_map(|(i, &x)| (x == 1.).then_some(i)).collect();
+    let beta_cols: Vec<usize> = beta_occ.iter().enumerate().filter_map(|(i, &x)| (x == 1.).then_some(i + half)).collect();
+    if alpha_cols.is_empty() && beta_cols.is_empty() {
+        return Err("Becke 投影没有找到占据轨道".into());
+    }
+    Ok([c.select(Axis(1), &alpha_cols), c.select(Axis(1), &beta_cols)])
 }
 
-/// 由冻结母体波函数构造 Becke 加权的 C2/C3 占据空间投影密度矩阵（raw 形式）。
+/// 对一套单占据空间轨道计算每个原子的 Becke 投影自旋密度矩阵。
 ///
-/// 返回 `(D_A^becke, D_B^becke)`，均为完整的 nato × nato 密度矩阵，且仅支持闭壳层。
-/// 默认 `nrad=110, nsph=1454` 与实验 8 的未裁剪主网格一致。
-pub(super) fn becke_atomic_densities(mole: &Mole, a: usize, b: usize, nrad: usize, nsph: usize) -> Result<(Mat, Mat), String> {
-    let natm = mole.atoms().len();
-    if a >= natm || b >= natm || a == b {
-        return Err("Becke 投影需要两个不同且有效的原子序号".into());
-    }
-    let cocc = closed_shell_occupied(mole)?;
-    let grams = occupied_grams(mole, &cocc, nrad, nsph)?;
-    let mut total = Mat::zeros((cocc.ncols(), cocc.ncols()));
+/// `G_A^s = Σ_p w_A χC_s^T χC_s`，`F^s = C_s (G^s)^{-1/2}`，
+/// `D_A^s = sym(F^s G_A^s F^{sT})`，满足 `Σ_A D_A^s = C_s C_s^T`。
+fn normalized_spin_density(mole: &Mole, c: &Mat, nrad: usize, nsph: usize) -> Result<Vec<Mat>, String> {
+    let grams = occupied_grams(mole, c, nrad, nsph)?;
+    let mut total = Mat::zeros((c.ncols(), c.ncols()));
     for g in &grams {
         total += g;
     }
     total = (&total + &total.t()) * 0.5;
     let inv = inv_sqrt_psd(&total)?;
-    let f = cocc.dot(&inv);
-    let density = |which: usize| {
-        let x = f.dot(&grams[which]).dot(&f.t());
-        // D_A = 2 sym(F G_A Fᵀ) = X + Xᵀ；当 X 对称时即 2X。
-        &x + &x.t()
-    };
-    Ok((density(a), density(b)))
+    let f = c.dot(&inv);
+    Ok(grams
+        .iter()
+        .map(|g| {
+            let x = f.dot(g).dot(&f.t());
+            0.5 * (&x + &x.t())
+        })
+        .collect())
+}
+
+/// 由冻结母体波函数构造 Becke 加权的占据空间投影密度矩阵（raw 形式）。
+///
+/// 返回 `(D_A, D_B)`，各自按 α、β 保存完整的 nato × nato 密度矩阵。
+/// 闭壳层只需积分一套空间轨道；开壳层分别积分 α、β 占据轨道。
+/// 默认 `nrad=110, nsph=1454` 与未裁剪主网格一致。
+pub(super) fn becke_atomic_densities(mole: &Mole, a: usize, b: usize, nrad: usize, nsph: usize) -> Result<(SpinDensity, SpinDensity), String> {
+    let natm = mole.atoms().len();
+    if a >= natm || b >= natm || a == b {
+        return Err("Becke 投影需要两个不同且有效的原子序号".into());
+    }
+    let [ca, cb] = spin_coefficients(mole)?;
+    if ca == cb {
+        // 闭壳层（或 α、β 占据空间轨道完全相同）：一套 Gram 同时用于两种自旋。
+        let d = normalized_spin_density(mole, &ca, nrad, nsph)?;
+        let da = d[a].clone();
+        let db = d[b].clone();
+        return Ok((SpinDensity { alpha: da.clone(), beta: da }, SpinDensity { alpha: db.clone(), beta: db }));
+    }
+    let da = normalized_spin_density(mole, &ca, nrad, nsph)?;
+    let db = normalized_spin_density(mole, &cb, nrad, nsph)?;
+    Ok((
+        SpinDensity {
+            alpha: da[a].clone(),
+            beta: db[a].clone(),
+        },
+        SpinDensity {
+            alpha: da[b].clone(),
+            beta: db[b].clone(),
+        },
+    ))
 }
 
 /// 对 P 的完整原子密度矩阵按键轴局部 AO 角向投影并对称化。
@@ -255,7 +334,7 @@ pub(super) fn becke_atomic_densities(mole: &Mole, a: usize, b: usize, nrad: usiz
 /// 所以这里对全部分子的所有壳层施加同一套局域键轴投影 `Q_g`，再取
 /// `sym(Q_g D_A)`。四个投影加和为 I；没有 f 壳时 φ 通道严格为零。
 fn local_channels(mole: &Mole, d: &Mat, a: usize, b: usize) -> [Mat; 4] {
-    let axes = interaction::frame(mole.atoms().vec(a, b));
+    let axes = _BIE::frame(mole.atoms().vec(a, b));
     let shls = &mole.basis().shls;
     let n = d.nrows();
     let mut parts = array::from_fn(|_| Mat::zeros((n, n)));
@@ -263,66 +342,33 @@ fn local_channels(mole: &Mole, d: &Mat, a: usize, b: usize) -> [Mat; 4] {
     for (k, &[i, j]) in shls.uplo("raw").iter().enumerate() {
         let shell = shls.get(k);
         let nsh = j - i;
-        let ps = cache.entry((shell.ang, nsh)).or_insert_with(|| interaction::projectors(shell.ang, nsh, &axes));
+        let ps = cache.entry((shell.ang, nsh)).or_insert_with(|| _BIE::projectors(shell.ang, nsh, &axes));
         let rows = d.slice(s![i..j, ..]);
         for (part, p) in parts.iter_mut().zip(ps.iter()) {
             let block = p.dot(&rows);
             part.slice_mut(s![i..j, ..]).assign(&block);
         }
     }
-    parts.map(interaction::sym)
+    parts.map(_BIE::sym)
 }
 
-fn run(calc: &Calculator<'_>, a: usize, b: usize, nrad: usize, nsph: usize, decompose: bool) -> Result<(InteractionEnergy, Option<InteractionDecomposition>), String> {
+pub(super) fn run(calc: &Calculator<'_>, a: usize, b: usize, nrad: usize, nsph: usize, decompose: bool) -> Result<(InteractionEnergy, Option<InteractionDecomposition>), String> {
     calc.check_atoms(a, b)?;
     let (owned, func) = prepare_wavefunction(calc.mole, calc.func)?;
     let mole = owned.as_ref().map_or(calc.mole, |m| m);
     let (da, db) = becke_atomic_densities(mole, a, b, nrad, nsph)?;
     let pair = Pair::new(mole, func, a, b)?;
-    let energy = pair.closed_shell_total(&da, &db)?;
+    let (da_tot, db_tot) = (da.total(), db.total());
+    let (da_spin, db_spin) = (da.spin(), db.spin());
+    let energy = pair.total_with_spin(&da_tot, &db_tot, &da_spin, &db_spin)?;
     if !decompose {
         return Ok((energy, None));
     }
-    let ca = local_channels(mole, &da, a, b);
-    let cb = local_channels(mole, &db, a, b);
-    let dec = pair.finish_decomposition(energy, ca, cb)?;
+    let ca = local_channels(mole, &da_tot, a, b);
+    let cb = local_channels(mole, &db_tot, a, b);
+    let spin_channels = pair.has_exchange_spin().then(|| (local_channels(mole, &da_spin, a, b), local_channels(mole, &db_spin, a, b)));
+    let dec = pair.finish_decomposition_with_spin(energy, ca, cb, spin_channels)?;
     Ok((energy, Some(dec)))
-}
-
-impl Calculator<'_> {
-    /// Becke 加权占据空间投影的键相互作用能（0 基原子序号，Hartree）。
-    ///
-    /// 原子密度由占据轨道在各原子的 Becke 格点权重下积分，再用总 Gram 的
-    /// 逆平方根归一化；五项交叉能量沿用冻结母体定义，不做片段自洽。目前
-    /// 仅支持闭壳层双占据轨道、全电子 s/p/d/f 基函数。默认使用实验 8
-    /// 的未裁剪 Becke 网格（110 个径向点 × 1454 个球面点）。
-    pub fn bond_interaction_energy_becke(&self, a: usize, b: usize) -> Result<InteractionEnergy, String> {
-        Ok(run(self, a, b, BECKE_DEFAULT_NRAD, BECKE_DEFAULT_NSPH, false)?.0)
-    }
-
-    /// 在给定未裁剪 Becke 网格 `(nrad, nsph)` 下计算 Becke 键相互作用能。
-    ///
-    /// 供网格收敛检验与测试使用；主结果应使用 [`Self::bond_interaction_energy_becke`]
-    /// 的 `110 × 1454` 默认网格。
-    pub fn bond_interaction_energy_becke_with_grid(&self, a: usize, b: usize, nrad: usize, nsph: usize) -> Result<InteractionEnergy, String> {
-        Ok(run(self, a, b, nrad, nsph, false)?.0)
-    }
-
-    /// Becke 键相互作用能，并叠加沿键轴的局域 AO σ/π/δ/φ 分解。
-    ///
-    /// 分解规则是对 P 的原子密度矩阵施加单指标投影
-    /// `D_{A,g} = (Q_g D_A + D_A Q_g)/2`，再按实验 8 的规则组装 4×4
-    /// 通道矩阵并把混合格平分为 `E_g = Σ_h (W_{g h}+W_{h g})/2`。
-    /// `sum_g D_{A,g}=D_A`、`sum_g E_g=M`。无 f 壳层时 φ 恒为零。
-    /// 这是“P + 局域 AO 角向标签”的复合约定，不是 P 自带的天然通道。
-    pub fn bond_interaction_energy_becke_decom(&self, a: usize, b: usize) -> Result<InteractionDecomposition, String> {
-        run(self, a, b, BECKE_DEFAULT_NRAD, BECKE_DEFAULT_NSPH, true)?.1.ok_or_else(|| "Becke 分解未生成结果".into())
-    }
-
-    /// 在给定未裁剪 Becke 网格 `(nrad, nsph)` 下做 Becke 键相互作用能及局域角向分解。
-    pub fn bond_interaction_energy_becke_decom_with_grid(&self, a: usize, b: usize, nrad: usize, nsph: usize) -> Result<InteractionDecomposition, String> {
-        run(self, a, b, nrad, nsph, true)?.1.ok_or_else(|| "Becke 分解未生成结果".into())
-    }
 }
 
 #[cfg(test)]

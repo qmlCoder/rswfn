@@ -244,9 +244,9 @@ enum BondpropCmds {
     Order(OrderCmds),
     /// 键相互作用能（冻结原子对，非解离能）
     ///
-    /// Mulliken 支持闭壳层、UHF/UKS 及高自旋共用轨道；Becke 加权占据空间
-    /// 投影当前仅支持闭壳层双占据轨道。两者均为全电子 s/p/d/f，静电使用
-    /// 总密度，精确交换只计同自旋。与 energy 子命令的密度扣除四项差不同。
+    /// Mulliken 与 Becke 加权占据空间投影均支持闭壳层、UHF/UKS 及高自旋
+    /// 共用轨道。两者均为全电子 s/p/d/f，静电使用总密度，精确交换只计同
+    /// 自旋。与 energy 子命令的密度扣除四项差不同。
     Interaction {
         /// 原子 A 序号（从 1 开始）
         atm1: usize,
@@ -258,7 +258,7 @@ enum BondpropCmds {
         /// 泛函名（B3LYP、PBE0、M06-L、M06-2X、wB97XD 或 hf）；缺省时从文件头读取
         #[arg(short = 'f', long)]
         func: Option<String>,
-        /// 原子分区方法: mulliken | becke（Becke 当前仅支持闭壳层）
+        /// 原子分区方法: mulliken | becke（Becke 使用 110 × 1454 未裁剪网格）
         #[arg(long, default_value = "mulliken", value_parser = ["mulliken", "becke"])]
         method: String,
         /// 高斯 log/out/fch/fchk 文件路径

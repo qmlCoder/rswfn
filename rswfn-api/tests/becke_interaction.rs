@@ -83,9 +83,11 @@ fn f_phi_channel_is_nonzero_for_sph_and_car_becke() {
 }
 
 #[test]
-fn open_shell_wavefunction_is_rejected() {
-    let mut m = h2_s();
-    let s = RsInt::new(&m).smat("raw");
+fn open_shell_shared_and_unrestricted_blocks_agree() {
+    // 共用空间轨道（ROHF 型）与 α | β 两组等宽轨道的 UHF 表示，对同一
+    // 开壳层波函数应给出完全相同的 Becke 投影、交换项与通道分解。
+    let base = h2_s();
+    let s = RsInt::new(&base).smat("raw");
     let g = s.sum().sqrt().recip();
     let u = (2.0 - 2.0 * s[[0, 1]]).sqrt().recip();
     let c = Array2::from_shape_fn((2, 2), |(i, j)| match (i, j) {
@@ -93,16 +95,59 @@ fn open_shell_wavefunction_is_rejected() {
         (0, 1) => u,
         _ => -u,
     });
-    let (atms, shls, syms) = {
-        let ao = m.basis().atos();
-        (ao.atms("raw"), ao.shls("raw"), ao.syms("raw"))
+    let build = |neles: [usize; 2], c: Array2<f64>, occ: Vec<f64>| {
+        let mut m = h2_s();
+        let (atms, shls, syms) = {
+            let ao = m.basis().atos();
+            (ao.atms("raw"), ao.shls("raw"), ao.syms("raw"))
+        };
+        m.atoms.neles = neles;
+        m.coefs = Some(Coefs::new(atms, shls, syms, vec![0.; occ.len()], occ, c));
+        m
     };
-    m.atoms.neles = [1, 1];
-    m.coefs = Some(Coefs::new(atms, shls, syms, vec![0., 0.], vec![1., 1.], c));
-    let calc = Calculator::with_func(&m, XcFunc::HF);
-    let err = calc.bond_interaction_energy_becke(0, 1).unwrap_err();
-    assert!(err.contains("闭壳层"), "{err}");
-    assert!(calc.bond_interaction_energy_becke_decom(0, 1).is_err());
+    let separate_c = ndarray::concatenate![ndarray::Axis(1), c, c];
+    for (neles, shared_occ, separate_occ) in [
+        ([2usize, 1usize], vec![2., 1.], vec![1., 1., 1., 0.]),
+        ([2usize, 0usize], vec![1., 1.], vec![1., 1., 0., 0.]),
+    ] {
+        let shared = build(neles, c.clone(), shared_occ);
+        let separate = build(neles, separate_c.clone(), separate_occ);
+        for func in [XcFunc::HF, XcFunc::B3LYP, XcFunc::M06L, XcFunc::WB97XD] {
+            let a = Calculator::with_func(&shared, func).bond_interaction_energy_becke_decom_with_grid(0, 1, 24, 110).unwrap();
+            let b = Calculator::with_func(&separate, func).bond_interaction_energy_becke_decom_with_grid(0, 1, 24, 110).unwrap();
+            assert!((a.energy.total() - b.energy.total()).abs() < 1e-9, "{func:?}: {} != {}", a.energy.total(), b.energy.total());
+            assert!((a.energy.exchange - b.energy.exchange).abs() < 1e-9);
+            assert!(a.closure_error().abs() < 1e-10);
+            for g in 0..4 {
+                assert!((a.components()[g] - b.components()[g]).abs() < 1e-9);
+                assert!((a.exchange_components()[g] - b.exchange_components()[g]).abs() < 1e-9);
+                assert!((a.population_a[g] - b.population_a[g]).abs() < 1e-9);
+            }
+            if func == XcFunc::M06L {
+                assert!(a.energy.exchange.abs() < 1e-12);
+            }
+        }
+    }
+}
+
+#[test]
+fn open_shell_radical_anion_channel_exchange_closes_and_transposes() {
+    let m = Mole::from_file("../moles/C6H6_N.fch");
+    let calc = Calculator::new(&m);
+    let p = calc.bond_interaction_energy_becke_decom(0, 1).unwrap();
+    let q = calc.bond_interaction_energy_becke_decom(1, 0).unwrap();
+    assert!(p.closure_error().abs() < 1e-10);
+    assert!((p.energy.total() - calc.bond_interaction_energy_becke(0, 1).unwrap().total()).abs() < 1e-10);
+    assert!(p.energy.exchange.abs() > 1e-3);
+    assert!((p.exchange_components().iter().sum::<f64>() - p.energy.exchange).abs() < 1e-9);
+    for i in 0..4 {
+        assert!((p.components()[i] - q.components()[i]).abs() < 1e-8);
+        assert!((p.population_a[i] - q.population_b[i]).abs() < 1e-7);
+        for j in 0..4 {
+            assert!((p.matrix[i][j].total() - q.matrix[j][i].total()).abs() < 1e-7);
+            assert!((p.matrix[i][j].exchange - q.matrix[j][i].exchange).abs() < 1e-8);
+        }
+    }
 }
 
 #[test]
